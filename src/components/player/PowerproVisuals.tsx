@@ -87,19 +87,49 @@ export function PowerproRankValue({
   const rank = toRank(value);
   const color = getPowerproRankTextClass(rank);
   return (
-    <span className="inline-flex items-baseline gap-1.5 tabular-nums">
+    <span className="inline-flex items-baseline gap-1 tabular-nums">
       <span
-        className={`font-black leading-none ${color} ${compact ? 'text-base' : 'text-xl'}`}
+        className={`font-black leading-none ${color} ${compact ? 'text-sm' : 'text-xl'}`}
       >
         {rank}
       </span>
       <span
-        className={`font-extrabold text-slate-100 ${compact ? 'text-xs' : 'text-sm'}`}
+        className={`font-extrabold text-slate-100 ${compact ? 'text-[11px]' : 'text-sm'}`}
       >
         {Math.round(value)}
       </span>
     </span>
   );
+}
+
+/** 一覧テーブル用：パワプロ風 ランク1文字表示（横幅を最小化） */
+export function PowerproRankLetter({ value }: { value: number }) {
+  const rank = toRank(value);
+  const color = getPowerproRankTextClass(rank);
+  return <span className={`text-sm font-black leading-none ${color}`}>{rank}</span>;
+}
+
+/** 方向別変化球レベル（←, ↙, ↓, ↘, → の5方向）を返す（一覧＆上部能力バー用） */
+export function getDirectionalPitchLevels(
+  pitches: PitchEntry[],
+  throwHand: 'R' | 'L',
+): { left: number[]; downLeft: number[]; down: number[]; downRight: number[]; right: number[] } {
+  const res = {
+    left: [] as number[],
+    downLeft: [] as number[],
+    down: [] as number[],
+    downRight: [] as number[],
+    right: [] as number[],
+  };
+  for (const entry of pitches) {
+    const dir = getPitchDirection(entry.type, throwHand);
+    if (dir === 'LEFT') res.left.push(entry.level);
+    else if (dir === 'DOWN_LEFT') res.downLeft.push(entry.level);
+    else if (dir === 'DOWN') res.down.push(entry.level);
+    else if (dir === 'DOWN_RIGHT') res.downRight.push(entry.level);
+    else res.right.push(entry.level);
+  }
+  return res;
 }
 
 /** パワプロ風の調子顔アイコン（絶好調ピンク〜絶不調紫） */
