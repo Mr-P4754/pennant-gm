@@ -115,6 +115,26 @@ export const PITCH_LABELS: Record<PitchCategory, string> = {
   SCHUT: 'シュート',
 };
 
+/** 一覧表示用に選手名を名字のみ（外国人はファミリーネームのみ）へ短縮 */
+export function getShortPlayerName(name: string, isForeign = false): string {
+  const trimmed = name.trim();
+  if (isForeign || trimmed.includes('.')) {
+    const dotIdx = trimmed.lastIndexOf('.');
+    if (dotIdx >= 0 && dotIdx < trimmed.length - 1) {
+      return trimmed.slice(dotIdx + 1).trim();
+    }
+  }
+  const spaceIdx = trimmed.indexOf(' ');
+  if (spaceIdx > 0) {
+    return trimmed.slice(0, spaceIdx);
+  }
+  const fullSpaceIdx = trimmed.indexOf('　');
+  if (fullSpaceIdx > 0) {
+    return trimmed.slice(0, fullSpaceIdx);
+  }
+  return trimmed;
+}
+
 /** ポジション日本語短縮表記 */
 export const POSITION_LABELS: Record<string, string> = {
   P: '投',
