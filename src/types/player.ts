@@ -18,10 +18,15 @@ export type TrainingFocus =
   | 'POWER'
   | 'SPEED'
   | 'FIELDING'
+  | 'SUB_POSITION'
   | 'VELOCITY'
   | 'CONTROL'
   | 'STAMINA'
-  | 'BREAKING';
+  | 'BREAKING'
+  | 'PITCH_LEARN';
+
+/** サブポジ・コンバート練習の指定先（外野は共通で 'OF'） */
+export type TrainingTargetPosition = Exclude<Position, 'P'> | 'OF';
 
 /** 1軍・2軍ステータス */
 export type RosterStatus = 'ICHI_GUN' | 'NI_GUN';
@@ -153,6 +158,10 @@ export interface Player {
   growthType: GrowthType;
   potential: number;
   trainingFocus: TrainingFocus;
+  /** サブポジ／守備適性アップ練習の指定ポジション */
+  trainingTargetPosition?: TrainingTargetPosition;
+  /** 指定変化球の習得・強化練習の対象球種 */
+  trainingTargetPitch?: PitchCategory;
   awakened: boolean;
 
   /** 年俸（万円単位） */

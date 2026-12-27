@@ -5,7 +5,11 @@ import {
   SPECIAL_ABILITY_MAP,
   type SpecialAbilityDef,
 } from '../../data/abilities';
-import { TRAINING_FOCUS_LABELS } from '../../engine/growth';
+import {
+  ALL_PITCH_CATEGORIES,
+  ALL_TRAINING_POSITIONS,
+  TRAINING_FOCUS_LABELS,
+} from '../../engine/growth';
 import {
   calcPlayerOverall,
   formatAvg,
@@ -13,10 +17,17 @@ import {
   formatInnings,
   formatMoney,
   getConsolidatedPositionFits,
+  getEffectivePositionFit,
   isOutfieldPosition,
+  PITCH_LABELS,
   POSITION_LABELS,
 } from '../../engine/rank';
-import type { Player, TrainingFocus } from '../../types/player';
+import type {
+  PitchCategory,
+  Player,
+  TrainingFocus,
+  TrainingTargetPosition,
+} from '../../types/player';
 import type { Team } from '../../types/team';
 import { TeamChip } from '../common/RankBadge';
 import {
@@ -30,8 +41,22 @@ import {
   TrajectoryArrow,
 } from './PowerproVisuals';
 
-const BATTER_FOCUSES: TrainingFocus[] = ['BALANCED', 'CONTACT', 'POWER', 'SPEED', 'FIELDING'];
-const PITCHER_FOCUSES: TrainingFocus[] = ['BALANCED', 'VELOCITY', 'CONTROL', 'STAMINA', 'BREAKING'];
+const BATTER_FOCUSES: TrainingFocus[] = [
+  'BALANCED',
+  'CONTACT',
+  'POWER',
+  'SPEED',
+  'FIELDING',
+  'SUB_POSITION',
+];
+const PITCHER_FOCUSES: TrainingFocus[] = [
+  'BALANCED',
+  'VELOCITY',
+  'CONTROL',
+  'STAMINA',
+  'BREAKING',
+  'PITCH_LEARN',
+];
 const GROWTH_LABELS: Record<string, string> = {
   EARLY: '早熟',
   NORMAL: '普通',
@@ -46,7 +71,12 @@ interface PowerproAbilitySheetProps {
   team: Team | null;
   isUserTeam: boolean;
   onToggleRoster?: (playerId: string) => void;
-  onChangeTrainingFocus?: (playerId: string, focus: TrainingFocus) => void;
+  onChangeTrainingFocus?: (
+    playerId: string,
+    focus: TrainingFocus,
+    target?: { position?: TrainingTargetPosition; pitch?: PitchCategory },
+  ) => void;
+  onConvertPosition?: (playerId: string, target: TrainingTargetPosition) => void;
 }
 
 /**
@@ -58,6 +88,7 @@ export function PowerproAbilitySheet({
   isUserTeam,
   onToggleRoster,
   onChangeTrainingFocus,
+  onConvertPosition,
 }: PowerproAbilitySheetProps) {
   const isPitcher = player.primaryPosition === 'P' && Boolean(player.pitcher);
   const [tab, setTab] = useState<SheetTab>('MAIN');
@@ -496,24 +527,106 @@ export function PowerproAbilitySheet({
           </div>
         )}
 
-        {/* 操作フッター */}
+        {/* 操作フッター（個人練習・対象指定・コンバート・1/2軍） */}
         {isUserTeam && (onChangeTrainingFocus || onToggleRoster) && (
           <div className="mt-3 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800 pt-2.5">
             {onChangeTrainingFocus && (
-              <select
-                aria-label="個人練習方針"
-                value={player.trainingFocus}
-                onChange={(e) =>
-                  onChangeTrainingFocus(player.id, e.target.value as TrainingFocus)
-                }
-                className="h-9 rounded-lg border border-slate-700 bg-slate-950 px-2.5 text-xs font-bold text-emerald-300"
-              >
-                {(isPitcher ? PITCHER_FOCUSES : BATTER_FOCUSES).map((f) => (
-                  <option key={f} value={f}>
-                    練習: {TRAINING_FOCUS_LABELS[f]}
-                  </option>
-                ))}
-              </select>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <select
+                  aria-label="個人練習方針"
+                  value={player.trainingFocus}
+                  onChange={(e) =>
+                    onChangeTrainingFocus(player.id, e.target.value as TrainingFocus)
+                  }
+                  className="h-9 rounded-lg border border-slate-700 bg-slate-950 px-2.5 text-xs font-bold text-emerald-300"
+                >
+                  {(isPitcher ? PITCHER_FOCUSES : BATTER_FOCUSES).map((f) => (
+                    <option key={f} value={f}>
+                      練習: {TRAINING_FOCUS_LABELS[f]}
+                    </option>
+                  ))}
+                </select>
+
+                {/* 野手：守備適性・コンバート対象選択 */}
+                {!isPitcher && player.trainingFocus === 'SUB_POSITION' && (
+                  <>
+                    <select
+                      aria-label="練習対象ポジション"
+                      value={player.trainingTargetPosition ?? 'OF'}
+                      onChange={(e) =>
+                        onChangeTrainingFocus(player.id, 'SUB_POSITION', {
+                          position: e.target.value as TrainingTargetPosition,
+                        })
+                      }
+                      className="h-9 rounded-lg border border-amber-500/50 bg-slate-950 px-2 text-xs font-bold text-amber-200"
+                    >
+                      {ALL_TRAINING_POSITIONS.map((pos) => {
+                        const fit =
+                          pos.id === 'OF'
+                            ? getEffectivePositionFit(player, 'CF')
+                            : getEffectivePositionFit(player, pos.id);
+                        return (
+                          <option key={pos.id} value={pos.id}>
+                            対象: {pos.label} ({fit > 0 ? fit : '未'})
+                          </option>
+                        );
+                      })}
+                    </select>
+                    {onConvertPosition &&
+                      (() => {
+                        const targetPos = player.trainingTargetPosition ?? 'OF';
+                        const fit =
+                          targetPos === 'OF'
+                            ? getEffectivePositionFit(player, 'CF')
+                            : getEffectivePositionFit(player, targetPos);
+                        const alreadyMain =
+                          targetPos === 'OF'
+                            ? isOutfieldPosition(player.primaryPosition)
+                            : player.primaryPosition === targetPos;
+                        return (
+                          <button
+                            type="button"
+                            disabled={fit < 65 || alreadyMain}
+                            onClick={() => onConvertPosition(player.id, targetPos)}
+                            title={
+                              alreadyMain
+                                ? '既にメインポジションです'
+                                : fit < 65
+                                  ? '適性65以上でコンバート可能'
+                                  : 'メインポジションへコンバート'
+                            }
+                            className="h-9 rounded-lg bg-amber-500 px-2.5 text-xs font-black text-slate-950 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500"
+                          >
+                            {alreadyMain ? 'メイン済' : 'コンバート'}
+                          </button>
+                        );
+                      })()}
+                  </>
+                )}
+
+                {/* 投手：指定変化球の習得・強化対象選択 */}
+                {isPitcher && player.trainingFocus === 'PITCH_LEARN' && player.pitcher && (
+                  <select
+                    aria-label="習得・強化する変化球"
+                    value={player.trainingTargetPitch ?? 'FORK'}
+                    onChange={(e) =>
+                      onChangeTrainingFocus(player.id, 'PITCH_LEARN', {
+                        pitch: e.target.value as PitchCategory,
+                      })
+                    }
+                    className="h-9 rounded-lg border border-sky-500/50 bg-slate-950 px-2 text-xs font-bold text-sky-200"
+                  >
+                    {ALL_PITCH_CATEGORIES.map((cat) => {
+                      const owned = player.pitcher!.pitches.find((pt) => pt.type === cat);
+                      return (
+                        <option key={cat} value={cat}>
+                          球種: {PITCH_LABELS[cat]} ({owned ? `Lv.${owned.level}` : '新規'})
+                        </option>
+                      );
+                    })}
+                  </select>
+                )}
+              </div>
             )}
 
             {onToggleRoster && (

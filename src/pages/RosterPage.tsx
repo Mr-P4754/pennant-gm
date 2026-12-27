@@ -1,7 +1,11 @@
 import { useMemo, useState } from 'react';
 import { ArrowDownUp, ArrowLeftRight, ArrowUpDown, Eye, Repeat, Sparkles, X } from 'lucide-react';
 import { getTeamPlayers } from '../engine/aiManager';
-import { TRAINING_FOCUS_LABELS } from '../engine/growth';
+import {
+  ALL_PITCH_CATEGORIES,
+  ALL_TRAINING_POSITIONS,
+  TRAINING_FOCUS_LABELS,
+} from '../engine/growth';
 import {
   calcPlayerOverall,
   formatAvg,
@@ -9,11 +13,18 @@ import {
   getEffectivePositionFit,
   getShortPlayerName,
   isOutfieldPosition,
+  PITCH_LABELS,
   POSITION_LABELS,
 } from '../engine/rank';
 import { useGameStore } from '../store/useGameStore';
 import { useUIStore } from '../store/useUIStore';
-import type { Player, Position, TrainingFocus } from '../types/player';
+import type {
+  PitchCategory,
+  Player,
+  Position,
+  TrainingFocus,
+  TrainingTargetPosition,
+} from '../types/player';
 import {
   ConditionFaceIcon,
   FieldingPositionMap,
@@ -48,8 +59,22 @@ type PitcherSelection =
   | { source: 'ROTATION'; rotIdx: number; playerId: string }
   | { source: 'BULLPEN'; playerId: string };
 
-const BATTER_FOCUSES: TrainingFocus[] = ['BALANCED', 'CONTACT', 'POWER', 'SPEED', 'FIELDING'];
-const PITCHER_FOCUSES: TrainingFocus[] = ['BALANCED', 'VELOCITY', 'CONTROL', 'STAMINA', 'BREAKING'];
+const BATTER_FOCUSES: TrainingFocus[] = [
+  'BALANCED',
+  'CONTACT',
+  'POWER',
+  'SPEED',
+  'FIELDING',
+  'SUB_POSITION',
+];
+const PITCHER_FOCUSES: TrainingFocus[] = [
+  'BALANCED',
+  'VELOCITY',
+  'CONTROL',
+  'STAMINA',
+  'BREAKING',
+  'PITCH_LEARN',
+];
 
 const SHORT_FOCUS_LABELS: Record<TrainingFocus, string> = {
   BALANCED: 'バランス',
@@ -57,11 +82,35 @@ const SHORT_FOCUS_LABELS: Record<TrainingFocus, string> = {
   POWER: 'パワー',
   SPEED: '走力',
   FIELDING: '守備',
+  SUB_POSITION: '適性',
   VELOCITY: '球速',
   CONTROL: '制球',
-  STAMINA: 'スタミナ',
+  STAMINA: 'スタ',
   BREAKING: '変化球',
+  PITCH_LEARN: '球種',
 };
+
+const SHORT_PITCH_LABELS: Record<PitchCategory, string> = {
+  SLIDER: 'スライ',
+  CURVE: 'カーブ',
+  FORK: 'フォーク',
+  CHANGEUP: 'チェン',
+  SINKER: 'シンカ',
+  CUTTER: 'カット',
+  SCHUT: 'シュト',
+};
+
+function getPlayerShortTrainingBadge(p: Player): string {
+  if (p.trainingFocus === 'SUB_POSITION') {
+    const t = p.trainingTargetPosition ?? 'OF';
+    return `${t === 'OF' ? '外' : POSITION_LABELS[t]}適性`;
+  }
+  if (p.trainingFocus === 'PITCH_LEARN') {
+    const pitch = p.trainingTargetPitch ?? 'FORK';
+    return SHORT_PITCH_LABELS[pitch];
+  }
+  return SHORT_FOCUS_LABELS[p.trainingFocus];
+}
 
 function matchesCategory(pos: Position, cat: CategoryTab): boolean {
   if (cat === 'P') return pos === 'P';
@@ -95,7 +144,7 @@ function BatterCompareCard({
   if (!player) {
     return (
       <div
-        className={`flex min-h-[124px] flex-col items-center justify-center rounded-xl border border-dashed p-2 text-center ${
+        className={`flex h-[170px] flex-col items-center justify-center overflow-hidden rounded-xl border border-dashed p-2 text-center ${
           accent === 'amber' ? 'border-amber-500/40 bg-slate-900/50' : 'border-sky-500/40 bg-slate-900/50'
         }`}
       >
@@ -114,7 +163,7 @@ function BatterCompareCard({
   }`;
 
   return (
-    <div className={`rounded-xl border-2 p-1.5 shadow-lg ${borderCls}`}>
+    <div className={`h-[170px] overflow-hidden rounded-xl border-2 p-1.5 shadow-lg ${borderCls}`}>
       {/* ヘッダー：枠ラベル＋最大3色名前プレート＋投打＋顔＋詳細 */}
       <div className="flex items-center justify-between gap-1 border-b border-slate-800 pb-1">
         <div className="flex min-w-0 items-center gap-1">
@@ -214,7 +263,7 @@ function PitcherCompareCard({
   if (!player || !player.pitcher) {
     return (
       <div
-        className={`flex min-h-[146px] flex-col items-center justify-center rounded-xl border border-dashed p-2 text-center ${
+        className={`flex h-[202px] flex-col items-center justify-center overflow-hidden rounded-xl border border-dashed p-2 text-center ${
           accent === 'amber' ? 'border-amber-500/40 bg-slate-900/50' : 'border-sky-500/40 bg-slate-900/50'
         }`}
       >
@@ -230,7 +279,7 @@ function PitcherCompareCard({
   const sp = player.seasonStats.pitching;
 
   return (
-    <div className={`rounded-xl border-2 p-1.5 shadow-lg ${borderCls}`}>
+    <div className={`h-[202px] overflow-hidden rounded-xl border-2 p-1.5 shadow-lg ${borderCls}`}>
       <div className="flex items-center justify-between gap-1 border-b border-slate-800 pb-1">
         <div className="flex min-w-0 items-center gap-1">
           <span className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-black ${badgeCls}`}>
@@ -299,6 +348,7 @@ export function RosterPage() {
     swapRotationOrder,
     togglePlayerRosterStatus,
     setPlayerTrainingFocus,
+    convertPlayerPosition,
     autoArrangeUserTeam,
   } = useGameStore();
   const openPlayerModal = useUIStore((s) => s.openPlayerModal);
@@ -626,6 +676,96 @@ export function RosterPage() {
                       ),
                     )}
                   </select>
+
+                  {/* 野手：守備適性・コンバート対象選択＆コンバート実行 */}
+                  {activePlayer.primaryPosition !== 'P' &&
+                    activePlayer.trainingFocus === 'SUB_POSITION' && (
+                      <>
+                        <select
+                          aria-label="対象ポジション"
+                          value={activePlayer.trainingTargetPosition ?? 'OF'}
+                          onChange={(e) =>
+                            setPlayerTrainingFocus(activePlayer.id, 'SUB_POSITION', {
+                              position: e.target.value as TrainingTargetPosition,
+                            })
+                          }
+                          className="h-8 rounded-lg border border-amber-400/50 bg-slate-950 px-1.5 text-[11px] font-bold text-amber-200"
+                        >
+                          {ALL_TRAINING_POSITIONS.map((pos) => {
+                            const fit =
+                              pos.id === 'OF'
+                                ? getEffectivePositionFit(activePlayer, 'CF')
+                                : getEffectivePositionFit(activePlayer, pos.id);
+                            return (
+                              <option key={pos.id} value={pos.id} className="bg-slate-900">
+                                {pos.label}({fit > 0 ? fit : '未'})
+                              </option>
+                            );
+                          })}
+                        </select>
+                        {(() => {
+                          const targetPos = activePlayer.trainingTargetPosition ?? 'OF';
+                          const fit =
+                            targetPos === 'OF'
+                              ? getEffectivePositionFit(activePlayer, 'CF')
+                              : getEffectivePositionFit(activePlayer, targetPos);
+                          const alreadyMain =
+                            targetPos === 'OF'
+                              ? isOutfieldPosition(activePlayer.primaryPosition)
+                              : activePlayer.primaryPosition === targetPos;
+                          return (
+                            <button
+                              type="button"
+                              disabled={fit < 65 || alreadyMain}
+                              onClick={async () => {
+                                const res = await convertPlayerPosition(activePlayer.id, targetPos);
+                                showToast(
+                                  res.ok
+                                    ? `${activePlayer.name}をコンバートしました！`
+                                    : (res.reason ?? 'コンバートできません'),
+                                );
+                              }}
+                              title={
+                                alreadyMain
+                                  ? '既にメイン守備位置です'
+                                  : fit < 65
+                                    ? '適性65以上でコンバート可'
+                                    : 'メインポジションへコンバート'
+                              }
+                              className="h-8 rounded-lg bg-amber-500 px-2 text-[11px] font-black text-slate-950 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500"
+                            >
+                              コンバート
+                            </button>
+                          );
+                        })()}
+                      </>
+                    )}
+
+                  {/* 投手：指定変化球の習得・強化対象選択 */}
+                  {activePlayer.primaryPosition === 'P' &&
+                    activePlayer.pitcher &&
+                    activePlayer.trainingFocus === 'PITCH_LEARN' && (
+                      <select
+                        aria-label="習得・強化する変化球"
+                        value={activePlayer.trainingTargetPitch ?? 'FORK'}
+                        onChange={(e) =>
+                          setPlayerTrainingFocus(activePlayer.id, 'PITCH_LEARN', {
+                            pitch: e.target.value as PitchCategory,
+                          })
+                        }
+                        className="h-8 rounded-lg border border-sky-400/50 bg-slate-950 px-1.5 text-[11px] font-bold text-sky-200"
+                      >
+                        {ALL_PITCH_CATEGORIES.map((cat) => {
+                          const owned = activePlayer.pitcher!.pitches.find((pt) => pt.type === cat);
+                          return (
+                            <option key={cat} value={cat} className="bg-slate-900">
+                              {PITCH_LABELS[cat]}({owned ? `Lv${owned.level}` : '新規'})
+                            </option>
+                          );
+                        })}
+                      </select>
+                    )}
+
                   <button
                     type="button"
                     onClick={() => togglePlayerRosterStatus(activePlayer.id)}
@@ -817,7 +957,7 @@ export function RosterPage() {
 
           <section className="overflow-hidden rounded-xl border-2 border-slate-700/90 bg-slate-900/90 shadow-lg">
             {isPitcherList ? (
-              <div className="grid grid-cols-[18px_minmax(0,1fr)_22px_36px_24px_24px_56px_48px] items-center gap-1 border-b border-slate-800 bg-slate-950/90 px-2 py-1.5 text-center text-[10px] font-bold text-slate-400 sm:grid-cols-[24px_minmax(0,1.2fr)_24px_34px_42px_28px_28px_22px_22px_22px_22px_22px_72px]">
+              <div className="grid grid-cols-[14px_minmax(0,1fr)_18px_28px_18px_18px_15px_15px_18px_15px_15px_42px] items-center gap-0.5 border-b border-slate-800 bg-slate-950/90 px-1.5 py-1.5 text-center text-[10px] font-bold text-slate-400 sm:grid-cols-[24px_minmax(0,1.2fr)_24px_34px_42px_28px_28px_22px_22px_22px_22px_22px_72px] sm:gap-1 sm:px-2">
                 <span>軍</span>
                 <span className="pl-1 text-left">名前</span>
                 <span>調</span>
@@ -825,12 +965,11 @@ export function RosterPage() {
                 <span>球速</span>
                 <span>コ</span>
                 <span>ス</span>
-                <span className="sm:hidden">変化</span>
-                <span className="hidden text-sky-400 sm:inline">←</span>
-                <span className="hidden text-sky-400 sm:inline">↙</span>
-                <span className="hidden text-sky-400 sm:inline">↓</span>
-                <span className="hidden text-sky-400 sm:inline">↘</span>
-                <span className="hidden text-sky-400 sm:inline">→</span>
+                <span className="text-sky-400">←</span>
+                <span className="text-sky-400">↙</span>
+                <span className="text-sky-400">↓</span>
+                <span className="text-sky-400">↘</span>
+                <span className="text-sky-400">→</span>
                 <span>練習</span>
               </div>
             ) : (
@@ -860,23 +999,19 @@ export function RosterPage() {
 
                 if (isPitcherList && p.pitcher) {
                   const dirs = getDirectionalPitchLevels(p.pitcher.pitches, p.throwHand);
-                  const compactPitches = p.pitcher.pitches
-                    .slice(0, 3)
-                    .map((pt) => pt.level)
-                    .join('-');
                   return (
                     <div
                       key={p.id}
                       onClick={() => setSelectedPlayerId(p.id)}
                       onDoubleClick={() => openPlayerModal(p.id)}
-                      className={`grid cursor-pointer grid-cols-[18px_minmax(0,1fr)_22px_36px_24px_24px_56px_48px] items-center gap-1 px-2 py-1 text-center tabular-nums transition sm:grid-cols-[24px_minmax(0,1.2fr)_24px_34px_42px_28px_28px_22px_22px_22px_22px_22px_72px] ${
+                      className={`grid cursor-pointer grid-cols-[14px_minmax(0,1fr)_18px_28px_18px_18px_15px_15px_18px_15px_15px_42px] items-center gap-0.5 px-1.5 py-1 text-center tabular-nums transition sm:grid-cols-[24px_minmax(0,1.2fr)_24px_34px_42px_28px_28px_22px_22px_22px_22px_22px_72px] sm:gap-1 sm:px-2 ${
                         isSelected
                           ? 'bg-sky-500/20 ring-1 ring-inset ring-amber-400/90'
                           : 'hover:bg-slate-800/60'
                       }`}
                     >
                       <span
-                        className={`text-xs font-black ${
+                        className={`text-[11px] font-black sm:text-xs ${
                           p.rosterStatus === 'ICHI_GUN' ? 'text-sky-300' : 'text-slate-500'
                         }`}
                       >
@@ -886,7 +1021,7 @@ export function RosterPage() {
                       <PlayerNamePlate
                         player={p}
                         label={shortName}
-                        className="text-xs"
+                        className="px-1 text-[11px] sm:px-1.5 sm:text-xs"
                         trailing={
                           p.injuryDays > 0 ? (
                             <span className="shrink-0 rounded bg-red-600 px-0.5 text-[9px] font-black text-white">
@@ -897,39 +1032,38 @@ export function RosterPage() {
                       />
 
                       <div className="flex justify-center">
-                        <ConditionFaceIcon condition={p.condition} size={17} />
+                        <ConditionFaceIcon condition={p.condition} size={16} />
                       </div>
 
                       <span className="hidden text-[10px] font-bold text-slate-300 sm:inline">
                         {handStr}
                       </span>
 
-                      <span className="text-xs font-black text-white">{p.pitcher.velocity}</span>
+                      <span className="text-[11px] font-black text-white sm:text-xs">
+                        {p.pitcher.velocity}
+                      </span>
                       <PowerproRankLetter value={p.pitcher.control} />
                       <PowerproRankLetter value={p.pitcher.stamina} />
 
-                      <span className="truncate text-[10px] font-bold text-sky-300 sm:hidden">
-                        {compactPitches || '-'}
-                      </span>
-
-                      <span className="hidden text-xs font-black text-sky-200 sm:inline">
+                      {/* 全画面共通：パワプロ式5方向変化量列（← ↙ ↓ ↘ →） */}
+                      <span className="text-[11px] font-black text-sky-200 sm:text-xs">
                         {dirs.left.join('') || ''}
                       </span>
-                      <span className="hidden text-xs font-black text-sky-200 sm:inline">
+                      <span className="text-[11px] font-black text-sky-200 sm:text-xs">
                         {dirs.downLeft.join('') || ''}
                       </span>
-                      <span className="hidden text-xs font-black text-sky-200 sm:inline">
+                      <span className="text-[11px] font-black text-sky-200 sm:text-xs">
                         {dirs.down.join('') || ''}
                       </span>
-                      <span className="hidden text-xs font-black text-sky-200 sm:inline">
+                      <span className="text-[11px] font-black text-sky-200 sm:text-xs">
                         {dirs.downRight.join('') || ''}
                       </span>
-                      <span className="hidden text-xs font-black text-sky-200 sm:inline">
+                      <span className="text-[11px] font-black text-sky-200 sm:text-xs">
                         {dirs.right.join('') || ''}
                       </span>
 
                       <span className="truncate rounded border border-fuchsia-500/40 bg-fuchsia-500/15 px-1 py-0.5 text-[9px] font-bold text-fuchsia-200 sm:text-[10px]">
-                        {SHORT_FOCUS_LABELS[p.trainingFocus]}
+                        {getPlayerShortTrainingBadge(p)}
                       </span>
                     </div>
                   );
@@ -984,7 +1118,7 @@ export function RosterPage() {
                     <PowerproRankLetter value={p.batter.catching} />
 
                     <span className="truncate rounded border border-fuchsia-500/40 bg-fuchsia-500/15 px-1 py-0.5 text-[9px] font-bold text-fuchsia-200 sm:text-[10px]">
-                      {SHORT_FOCUS_LABELS[p.trainingFocus]}
+                      {getPlayerShortTrainingBadge(p)}
                     </span>
                   </div>
                 );

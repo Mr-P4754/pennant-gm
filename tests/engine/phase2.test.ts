@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { createNewGameState } from '../../src/engine/generator';
-import { applyOffseasonGrowthAndAging } from '../../src/engine/growth';
+import {
+  applyOffseasonGrowthAndAging,
+  convertMainPosition,
+  trainPositionFit,
+  trainSpecificPitch,
+} from '../../src/engine/growth';
 import { PRNG } from '../../src/engine/prng';
 import {
   getConsolidatedPositionFits,
@@ -121,5 +126,47 @@ describe('Phase 2: ライブ観戦・簡易采配・特殊能力・育成検証'
     const groups = getPlayerColorGroups(sample);
     expect(groups.length).toBe(3);
     expect(groups[0]).toBe('OF');
+  });
+
+  it('守備適性アップ・コンバートおよび投手の指定変化球習得・強化が正常動作する', () => {
+    const state = createNewGameState(
+      { gamesPerSeason: 60, bankruptcyMode: 'penalty', autoRosterForUser: false },
+      'HRS',
+      'p2_test_5',
+      20260606,
+    );
+
+    // 野手：未習得の捕手適性を練習して取得→65以上でコンバート成功
+    const batter = Object.values(state.players).find(
+      (p) => p.teamId === 'HRS' && p.primaryPosition === '1B',
+    )!;
+    batter.positionFit = { '1B': 100 };
+
+    // 適性不足ではコンバート不可
+    expect(convertMainPosition(batter, 'C').ok).toBe(false);
+
+    const r1 = trainPositionFit(batter, 'C', 2);
+    expect(r1.acquiredNew).toBe(true);
+    expect(r1.newFit).toBeGreaterThanOrEqual(45);
+
+    // さらに練習して65以上へ
+    trainPositionFit(batter, 'C', 5);
+    expect(batter.positionFit.C).toBeGreaterThanOrEqual(65);
+    expect(convertMainPosition(batter, 'C').ok).toBe(true);
+    expect(batter.primaryPosition).toBe('C');
+
+    // 投手：未習得変化球の習得と強化
+    const pitcher = Object.values(state.players).find(
+      (p) => p.teamId === 'HRS' && p.primaryPosition === 'P' && p.pitcher,
+    )!;
+    pitcher.pitcher!.pitches = [{ type: 'SLIDER', level: 3 }];
+
+    const learnRes = trainSpecificPitch(pitcher, 'FORK');
+    expect(learnRes.learnedNew).toBe(true);
+    expect(pitcher.pitcher!.pitches.find((pt) => pt.type === 'FORK')?.level).toBe(1);
+
+    const upRes = trainSpecificPitch(pitcher, 'FORK');
+    expect(upRes.leveledUp).toBe(true);
+    expect(pitcher.pitcher!.pitches.find((pt) => pt.type === 'FORK')?.level).toBe(2);
   });
 });

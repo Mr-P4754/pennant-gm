@@ -10,6 +10,8 @@ export function PlayerDetailModal() {
   const game = useGameStore((s) => s.game);
   const togglePlayerRosterStatus = useGameStore((s) => s.togglePlayerRosterStatus);
   const setPlayerTrainingFocus = useGameStore((s) => s.setPlayerTrainingFocus);
+  const convertPlayerPosition = useGameStore((s) => s.convertPlayerPosition);
+  const showToast = useUIStore((s) => s.showToast);
 
   if (!playerId || !game) return null;
   const player = game.players[playerId];
@@ -43,6 +45,10 @@ export function PlayerDetailModal() {
           isUserTeam={isUserTeam}
           onToggleRoster={togglePlayerRosterStatus}
           onChangeTrainingFocus={setPlayerTrainingFocus}
+          onConvertPosition={async (pid, target) => {
+            const res = await convertPlayerPosition(pid, target);
+            showToast(res.ok ? 'メインポジションをコンバートしました！' : (res.reason ?? 'コンバートできません'));
+          }}
         />
       </div>
     </div>

@@ -9,11 +9,16 @@ import {
 } from '../db/database';
 import { autoManageTeamRoster } from '../engine/aiManager';
 import { createNewGameState } from '../engine/generator';
+import { convertMainPosition } from '../engine/growth';
 import { clamp } from '../engine/prng';
 import { commitLiveUserMatch, startNextSeason } from '../engine/seasonRunner';
 import type { GameConfig, GameState, SaveMeta } from '../types/game';
 import type { GameBoxScore } from '../types/match';
-import type { TrainingFocus } from '../types/player';
+import type {
+  PitchCategory,
+  TrainingFocus,
+  TrainingTargetPosition,
+} from '../types/player';
 import { runSimulationInWorker } from '../workers/simWorkerClient';
 
 interface GameStoreState {
@@ -38,7 +43,15 @@ interface GameStoreState {
 
   /** 編成・育成・経営操作 */
   togglePlayerRosterStatus: (playerId: string) => Promise<void>;
-  setPlayerTrainingFocus: (playerId: string, focus: TrainingFocus) => Promise<void>;
+  setPlayerTrainingFocus: (
+    playerId: string,
+    focus: TrainingFocus,
+    target?: { position?: TrainingTargetPosition; pitch?: PitchCategory },
+  ) => Promise<void>;
+  convertPlayerPosition: (
+    playerId: string,
+    target: TrainingTargetPosition,
+  ) => Promise<{ ok: boolean; reason?: string }>;
   swapLineupOrder: (useDH: boolean, indexA: number, indexB: number) => Promise<void>;
   /** 打順を変えずに2選手間の守備位置のみを入れ替える */
   swapLineupPositions: (useDH: boolean, indexA: number, indexB: number) => Promise<void>;
@@ -205,15 +218,39 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     set({ game: next, error: null });
   },
 
-  setPlayerTrainingFocus: async (playerId, focus) => {
+  setPlayerTrainingFocus: async (playerId, focus, target) => {
     const current = get().game;
     if (!current) return;
     const next = structuredClone(current);
     const player = next.players[playerId];
     if (!player || player.teamId !== next.userTeamId) return;
     player.trainingFocus = focus;
+    if (focus === 'SUB_POSITION') {
+      player.trainingTargetPosition =
+        target?.position ?? player.trainingTargetPosition ?? 'OF';
+    }
+    if (focus === 'PITCH_LEARN') {
+      player.trainingTargetPitch = target?.pitch ?? player.trainingTargetPitch ?? 'FORK';
+    }
     await saveGameToDB(next);
     set({ game: next });
+  },
+
+  convertPlayerPosition: async (playerId, target) => {
+    const current = get().game;
+    if (!current) return { ok: false, reason: 'ゲームが読み込まれていません' };
+    const next = structuredClone(current);
+    const player = next.players[playerId];
+    if (!player || player.teamId !== next.userTeamId) {
+      return { ok: false, reason: '自球団の選手ではありません' };
+    }
+    const res = convertMainPosition(player, target);
+    if (!res.ok) {
+      return res;
+    }
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+    return { ok: true };
   },
 
   swapLineupOrder: async (useDH, indexA, indexB) => {
