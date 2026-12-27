@@ -1,0 +1,217 @@
+/** 守備ポジション */
+export type Position = 'P' | 'C' | '1B' | '2B' | '3B' | 'SS' | 'LF' | 'CF' | 'RF';
+
+/** 打席時のポジション（DH含む） */
+export type LineupPosition = Position | 'DH';
+
+/** 投打の利き手 */
+export type ThrowHand = 'R' | 'L';
+export type BatHand = 'R' | 'L' | 'S'; // S = 両打ち
+
+/** 成長タイプ */
+export type GrowthType = 'EARLY' | 'NORMAL' | 'LATE' | 'SUPER_LATE';
+
+/** 個人練習方針 */
+export type TrainingFocus =
+  | 'BALANCED'
+  | 'CONTACT'
+  | 'POWER'
+  | 'SPEED'
+  | 'FIELDING'
+  | 'VELOCITY'
+  | 'CONTROL'
+  | 'STAMINA'
+  | 'BREAKING';
+
+/** 1軍・2軍ステータス */
+export type RosterStatus = 'ICHI_GUN' | 'NI_GUN';
+
+/** 変化球種別 */
+export type PitchCategory =
+  | 'SLIDER'
+  | 'CURVE'
+  | 'FORK'
+  | 'CHANGEUP'
+  | 'SINKER'
+  | 'CUTTER'
+  | 'SCHUT';
+
+export interface PitchEntry {
+  type: PitchCategory;
+  /** 変化量（1〜7） */
+  level: number;
+}
+
+/** 野手基礎能力（0〜100、弾道のみ1〜4） */
+export interface BatterAbilities {
+  trajectory: 1 | 2 | 3 | 4;
+  contact: number;
+  power: number;
+  speed: number;
+  arm: number;
+  fielding: number;
+  catching: number;
+}
+
+/** 投手基礎能力 */
+export interface PitcherAbilities {
+  /** 球速 km/h (128〜165) */
+  velocity: number;
+  /** コントロール (0〜100) */
+  control: number;
+  /** スタミナ (0〜100) */
+  stamina: number;
+  /** 保有変化球（最大5球種） */
+  pitches: PitchEntry[];
+  /** 先発・中継ぎ・抑え適性 (0〜100) */
+  starterFit: number;
+  relieverFit: number;
+  closerFit: number;
+}
+
+/** 打撃成績（シーズン・通算共通） */
+export interface BattingStats {
+  games: number;
+  pa: number; // 打席
+  ab: number; // 打数
+  hits: number; // 安打
+  doubles: number; // 二塁打
+  triples: number; // 三塁打
+  hr: number; // 本塁打
+  rbi: number; // 打点
+  runs: number; // 得点
+  bb: number; // 四死球
+  so: number; // 三振
+  sb: number; // 盗塁
+  cs: number; // 盗塁死
+  sh: number; // 犠打
+  sf: number; // 犠飛
+  gidp: number; // 併殺打
+  errors: number; // 失策
+}
+
+/** 投手成績（シーズン・通算共通） */
+export interface PitchingStats {
+  games: number;
+  gamesStarted: number;
+  wins: number;
+  losses: number;
+  saves: number;
+  holds: number;
+  /** 投球回をアウト数（1イニング=3アウト）で保持して誤差を防ぐ */
+  outsPitched: number;
+  hitsAllowed: number;
+  hrAllowed: number;
+  bbAllowed: number;
+  so: number;
+  runsAllowed: number;
+  earnedRuns: number;
+  pitchesThrown: number;
+}
+
+export interface PlayerStatsBundle {
+  batting: BattingStats;
+  pitching: PitchingStats;
+}
+
+/** 年度別成績レコード */
+export interface YearlyStatRecord {
+  year: number;
+  teamId: string;
+  batting: BattingStats;
+  pitching: PitchingStats;
+}
+
+/** 選手エンティティ */
+export interface Player {
+  id: string;
+  name: string;
+  teamId: string | null;
+  isForeign: boolean;
+  isRetired: boolean;
+  uniformNumber: number;
+  age: number;
+  proYears: number;
+  throwHand: ThrowHand;
+  batHand: BatHand;
+  primaryPosition: Position;
+  /** 各ポジション適性 (0〜100) */
+  positionFit: Partial<Record<Position, number>>;
+
+  batter: BatterAbilities;
+  pitcher?: PitcherAbilities;
+
+  /** 特殊能力ID（Phase 2で本格拡張） */
+  specialAbilities: string[];
+  /** 調子: -2(絶不調) 〜 +2(絶好調) */
+  condition: -2 | -1 | 0 | 1 | 2;
+  /** 疲労度 (0〜100) */
+  fatigue: number;
+  /** ケガ離脱残日数 (0 = 健康) */
+  injuryDays: number;
+
+  growthType: GrowthType;
+  potential: number;
+  trainingFocus: TrainingFocus;
+  awakened: boolean;
+
+  /** 年俸（万円単位） */
+  salary: number;
+  contractYearsLeft: number;
+  /** 人気度 (0〜100) */
+  popularity: number;
+  faPoints: number;
+
+  rosterStatus: RosterStatus;
+  seasonStats: PlayerStatsBundle;
+  careerStats: PlayerStatsBundle;
+  yearlyHistory: YearlyStatRecord[];
+}
+
+export function createEmptyBattingStats(): BattingStats {
+  return {
+    games: 0,
+    pa: 0,
+    ab: 0,
+    hits: 0,
+    doubles: 0,
+    triples: 0,
+    hr: 0,
+    rbi: 0,
+    runs: 0,
+    bb: 0,
+    so: 0,
+    sb: 0,
+    cs: 0,
+    sh: 0,
+    sf: 0,
+    gidp: 0,
+    errors: 0,
+  };
+}
+
+export function createEmptyPitchingStats(): PitchingStats {
+  return {
+    games: 0,
+    gamesStarted: 0,
+    wins: 0,
+    losses: 0,
+    saves: 0,
+    holds: 0,
+    outsPitched: 0,
+    hitsAllowed: 0,
+    hrAllowed: 0,
+    bbAllowed: 0,
+    so: 0,
+    runsAllowed: 0,
+    earnedRuns: 0,
+    pitchesThrown: 0,
+  };
+}
+
+export function createEmptyStatsBundle(): PlayerStatsBundle {
+  return {
+    batting: createEmptyBattingStats(),
+    pitching: createEmptyPitchingStats(),
+  };
+}

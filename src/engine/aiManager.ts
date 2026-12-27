@@ -1,0 +1,264 @@
+import type { Player, Position } from '../types/player';
+import type { LineupSlot, Team } from '../types/team';
+import { calcBatterOverall, calcPitcherOverall } from './rank';
+
+const FIELD_POSITIONS: Exclude<Position, 'P'>[] = [
+  'C',
+  '1B',
+  '2B',
+  '3B',
+  'SS',
+  'LF',
+  'CF',
+  'RF',
+];
+
+/** 球団に所属する全選手を取得 */
+export function getTeamPlayers(teamId: string, players: Record<string, Player>): Player[] {
+  return Object.values(players).filter((p) => p.teamId === teamId && !p.isRetired);
+}
+
+/**
+ * 選手の特定ポジションでの起用スコア（能力×ポジション適性×コンディション）
+ */
+function positionScore(player: Player, pos: Exclude<Position, 'P'>): number {
+  const fit = player.positionFit[pos] ?? 0;
+  if (fit <= 0) return -1;
+  const ovr = calcBatterOverall(player);
+  const condBonus = player.condition * 2.5;
+  const fatiguePenalty = Math.max(0, (player.fatigue - 65) * 0.4);
+  return ovr * (0.65 + (fit / 100) * 0.35) + condBonus - fatiguePenalty;
+}
+
+/**
+ * 1軍野手から最適なスタメン（DHなし／DHあり）を自動編成する
+ */
+export function buildOptimalLineup(
+  batters: Player[],
+  useDH: boolean,
+  startingPitcherId: string | null,
+): LineupSlot[] {
+  const available = batters.filter((p) => p.injuryDays === 0);
+  const chosen = new Map<Exclude<Position, 'P'>, Player>();
+  const usedIds = new Set<string>();
+
+  // 希少ポジション（捕・遊・二・中）から順に最適選手を割り当てる
+  const assignOrder: Exclude<Position, 'P'>[] = ['C', 'SS', '2B', 'CF', '3B', 'RF', 'LF', '1B'];
+
+  for (const pos of assignOrder) {
+    let best: Player | null = null;
+    let bestScore = -Infinity;
+    for (const p of available) {
+      if (usedIds.has(p.id)) continue;
+      const sc = positionScore(p, pos);
+      if (sc > bestScore) {
+        bestScore = sc;
+        best = p;
+      }
+    }
+    // 適性持ちがいない場合は残りで総合力最高の選手を充当
+    if (!best) {
+      const remaining = available
+        .filter((p) => !usedIds.has(p.id))
+        .sort((a, b) => calcBatterOverall(b) - calcBatterOverall(a));
+      best = remaining[0] ?? null;
+    }
+    if (best) {
+      chosen.set(pos, best);
+      usedIds.add(best.id);
+    }
+  }
+
+  const starters: Array<{ player: Player; pos: Exclude<Position, 'P'> | 'DH' }> = [];
+  for (const pos of FIELD_POSITIONS) {
+    const p = chosen.get(pos);
+    if (p) starters.push({ player: p, pos });
+  }
+
+  // DH枠は残りの野手の中で打撃能力（ミート＋パワー）が最も高い選手を選出
+  if (useDH) {
+    const dhCandidate = available
+      .filter((p) => !usedIds.has(p.id))
+      .sort(
+        (a, b) =>
+          b.batter.contact + b.batter.power * 1.2 - (a.batter.contact + a.batter.power * 1.2),
+      )[0];
+    if (dhCandidate) {
+      starters.push({ player: dhCandidate, pos: 'DH' });
+      usedIds.add(dhCandidate.id);
+    }
+  }
+
+  // 打順の最適化（1番:走力+ミート、3〜5番:パワー+ミート重視、2番:バランス）
+  const ordered = orderBattingLineup(starters);
+
+  const slots: LineupSlot[] = ordered.map((item, idx) => ({
+    order: idx + 1,
+    playerId: item.player.id,
+    position: item.pos,
+  }));
+
+  // DHなしの場合は9番に先発投手を入れる
+  if (!useDH && startingPitcherId) {
+    slots.push({
+      order: 9,
+      playerId: startingPitcherId,
+      position: 'P',
+    });
+  }
+
+  return slots;
+}
+
+/** 選ばれた8〜9人の野手を野球のセオリーに沿って打順並び替え */
+function orderBattingLineup(
+  starters: Array<{ player: Player; pos: Exclude<Position, 'P'> | 'DH' }>,
+): Array<{ player: Player; pos: Exclude<Position, 'P'> | 'DH' }> {
+  const pool = [...starters];
+  const takeBest = (scoreFn: (p: Player) => number) => {
+    if (pool.length === 0) return null;
+    let bestIdx = 0;
+    let bestVal = -Infinity;
+    for (let i = 0; i < pool.length; i++) {
+      const v = scoreFn(pool[i].player);
+      if (v > bestVal) {
+        bestVal = v;
+        bestIdx = i;
+      }
+    }
+    return pool.splice(bestIdx, 1)[0];
+  };
+
+  // 4番: 最高の長打力＋ミート
+  const clean4 = takeBest((p) => p.batter.power * 1.4 + p.batter.contact * 0.9);
+  // 3番: 最高の総合打撃力
+  const clean3 = takeBest((p) => p.batter.contact * 1.2 + p.batter.power * 1.1);
+  // 1番: 走力＋ミート
+  const lead1 = takeBest((p) => p.batter.contact * 1.1 + p.batter.speed * 1.15);
+  // 5番: パワー重視
+  const clean5 = takeBest((p) => p.batter.power * 1.25 + p.batter.contact * 0.8);
+  // 2番: ミート＋走力
+  const second2 = takeBest((p) => p.batter.contact * 1.1 + p.batter.speed * 0.7 + p.batter.power * 0.4);
+
+  // 残りは総合打撃力順に 6, 7, 8, (9)番
+  pool.sort(
+    (a, b) =>
+      b.player.batter.contact + b.player.batter.power - (a.player.batter.contact + a.player.batter.power),
+  );
+
+  const result = [lead1, second2, clean3, clean4, clean5, ...pool].filter(
+    (x): x is { player: Player; pos: Exclude<Position, 'P'> | 'DH' } => x !== null,
+  );
+  return result;
+}
+
+/**
+ * 球団の1軍(31名)/2軍、先発ローテ(6名)、リリーフ役割、スタメン(DH有/無)を一括自動編成する
+ */
+export function autoManageTeamRoster(team: Team, players: Record<string, Player>): void {
+  const roster = getTeamPlayers(team.id, players);
+  const pitchers = roster.filter((p) => p.primaryPosition === 'P' && p.pitcher);
+  const batters = roster.filter((p) => p.primaryPosition !== 'P');
+
+  // 投手を選出（健康優先・先発適性6名＋抑え1名＋リリーフ7名＝計14名を1軍へ）
+  const healthyPitchers = pitchers.filter((p) => p.injuryDays === 0);
+  const injuredPitchers = pitchers.filter((p) => p.injuryDays > 0);
+
+  const starterCandidates = [...healthyPitchers].sort((a, b) => {
+    const scoreA = calcPitcherOverall(a) * 0.65 + (a.pitcher!.starterFit * 0.2 + a.pitcher!.stamina * 0.15);
+    const scoreB = calcPitcherOverall(b) * 0.65 + (b.pitcher!.starterFit * 0.2 + b.pitcher!.stamina * 0.15);
+    return scoreB - scoreA;
+  });
+
+  const rotationPlayers = starterCandidates.slice(0, 6);
+  const rotationIds = new Set(rotationPlayers.map((p) => p.id));
+
+  const bullpenCandidates = healthyPitchers
+    .filter((p) => !rotationIds.has(p.id))
+    .sort((a, b) => calcPitcherOverall(b) - calcPitcherOverall(a));
+
+  // 抑え投手選出（closerFit と総合力）
+  const closerSorted = [...bullpenCandidates].sort((a, b) => {
+    const scoreA = calcPitcherOverall(a) * 0.65 + a.pitcher!.closerFit * 0.35;
+    const scoreB = calcPitcherOverall(b) * 0.65 + b.pitcher!.closerFit * 0.35;
+    return scoreB - scoreA;
+  });
+  const closer = closerSorted[0] ?? null;
+
+  const remainingBullpen = bullpenCandidates
+    .filter((p) => p.id !== closer?.id)
+    .slice(0, 7);
+
+  const ichiGunPitcherIds = new Set<string>([
+    ...rotationPlayers.map((p) => p.id),
+    ...(closer ? [closer.id] : []),
+    ...remainingBullpen.map((p) => p.id),
+  ]);
+
+  for (const p of [...healthyPitchers, ...injuredPitchers]) {
+    p.rosterStatus = ichiGunPitcherIds.has(p.id) ? 'ICHI_GUN' : 'NI_GUN';
+  }
+
+  team.rotation = rotationPlayers.map((p) => p.id);
+  team.rotationIndex = team.rotationIndex % Math.max(1, team.rotation.length);
+  team.relieverRoles = {
+    closerId: closer?.id ?? null,
+    setupIds: remainingBullpen.slice(0, 3).map((p) => p.id),
+    middleIds: remainingBullpen.slice(3).map((p) => p.id),
+  };
+
+  // 野手17名を1軍へ（捕手は最低2名確保）
+  const healthyBatters = batters.filter((p) => p.injuryDays === 0);
+  const catchers = healthyBatters
+    .filter((p) => (p.positionFit.C ?? 0) >= 60)
+    .sort((a, b) => calcBatterOverall(b) - calcBatterOverall(a));
+  const guaranteedCatchers = catchers.slice(0, 2);
+  const selectedBatterIds = new Set<string>(guaranteedCatchers.map((p) => p.id));
+
+  const otherBatters = healthyBatters
+    .filter((p) => !selectedBatterIds.has(p.id))
+    .sort((a, b) => calcBatterOverall(b) - calcBatterOverall(a));
+  for (const b of otherBatters.slice(0, 17 - selectedBatterIds.size)) {
+    selectedBatterIds.add(b.id);
+  }
+
+  for (const b of batters) {
+    b.rosterStatus = selectedBatterIds.has(b.id) ? 'ICHI_GUN' : 'NI_GUN';
+  }
+
+  const ichiGunBatters = batters.filter((b) => b.rosterStatus === 'ICHI_GUN');
+  const defaultStarterId = team.rotation[0] ?? null;
+  team.lineupNoDH = buildOptimalLineup(ichiGunBatters, false, defaultStarterId);
+  team.lineupDH = buildOptimalLineup(ichiGunBatters, true, defaultStarterId);
+}
+
+/**
+ * 試合開始時に有効なオーダーを取得する（欠員・2軍降格時のフォールバック込み）
+ */
+export function resolveGameLineup(
+  team: Team,
+  players: Record<string, Player>,
+  useDH: boolean,
+  startingPitcherId: string,
+): LineupSlot[] {
+  const baseLineup = useDH ? team.lineupDH : team.lineupNoDH;
+  const ichiGunBatters = getTeamPlayers(team.id, players).filter(
+    (p) => p.primaryPosition !== 'P' && p.rosterStatus === 'ICHI_GUN' && p.injuryDays === 0,
+  );
+
+  // 既存オーダーが有効（9人揃っていて全員1軍かつ健康）なら採用（DHなし時は9番を当日先発投手へ差し替え）
+  const validCount = baseLineup.filter((slot) => {
+    if (slot.position === 'P') return true;
+    const p = players[slot.playerId];
+    return p && p.teamId === team.id && p.rosterStatus === 'ICHI_GUN' && p.injuryDays === 0;
+  }).length;
+
+  if (baseLineup.length === 9 && validCount === 9) {
+    return baseLineup.map((slot) =>
+      slot.position === 'P' ? { ...slot, playerId: startingPitcherId } : { ...slot },
+    );
+  }
+
+  // 欠員がある場合は自動再編成
+  return buildOptimalLineup(ichiGunBatters, useDH, startingPitcherId);
+}
