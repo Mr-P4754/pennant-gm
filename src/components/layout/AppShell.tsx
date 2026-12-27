@@ -174,7 +174,7 @@ export function AppShell({ children }: { children: ReactNode }) {
         )}
 
         {/* ページコンテンツ */}
-        <main className="mx-auto w-full max-w-[1440px] flex-1 px-3 py-4 pb-24 sm:px-6 sm:py-6 sm:pb-8">
+        <main className="mx-auto w-full max-w-[1440px] flex-1 px-2.5 py-2 pb-20 sm:px-6 sm:py-5 sm:pb-8">
           {children}
         </main>
       </div>

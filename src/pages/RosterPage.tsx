@@ -92,14 +92,14 @@ function BatterCompareCard({
   if (!player) {
     return (
       <div
-        className={`flex min-h-[162px] flex-col items-center justify-center rounded-xl border border-dashed p-3 text-center ${
+        className={`flex min-h-[124px] flex-col items-center justify-center rounded-xl border border-dashed p-2 text-center ${
           accent === 'amber' ? 'border-amber-500/40 bg-slate-900/50' : 'border-sky-500/40 bg-slate-900/50'
         }`}
       >
         <span className={`rounded px-1.5 py-0.5 text-[10px] font-black ${badgeCls}`}>
           {slotLabel}
         </span>
-        <p className="mt-2 text-[11px] font-semibold text-slate-400">{emptyHint}</p>
+        <p className="mt-1.5 text-[11px] font-semibold text-slate-400">{emptyHint}</p>
       </div>
     );
   }
@@ -107,43 +107,41 @@ function BatterCompareCard({
   const st = getPositionPlateStyle(player.primaryPosition);
   const shortName = getShortPlayerName(player.name, player.isForeign);
   const sb = player.seasonStats.batting;
-  const handStr = `${player.throwHand === 'R' ? '右' : '左'}投${
+  const handStr = `${player.throwHand === 'R' ? '右' : '左'}${
     player.batHand === 'R' ? '右' : player.batHand === 'L' ? '左' : '両'
-  }打`;
+  }`;
 
   return (
-    <div className={`rounded-xl border-2 p-2 shadow-lg ${borderCls}`}>
-      {/* ヘッダー：枠ラベル＋名前プレート＋顔＋詳細 */}
-      <div className="flex items-center justify-between gap-1 border-b border-slate-800 pb-1.5">
+    <div className={`rounded-xl border-2 p-1.5 shadow-lg ${borderCls}`}>
+      {/* ヘッダー：枠ラベル＋名前＋投打＋顔＋詳細（1行圧縮） */}
+      <div className="flex items-center justify-between gap-1 border-b border-slate-800 pb-1">
         <div className="flex min-w-0 items-center gap-1">
           <span className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-black ${badgeCls}`}>
             {slotLabel}
           </span>
           <span
-            className={`truncate rounded border px-1.5 py-0.5 text-xs font-black ${st.bg} ${st.border} ${st.text}`}
+            className={`truncate rounded border px-1 py-0.2 text-[11px] font-black leading-tight ${st.bg} ${st.border} ${st.text}`}
           >
             {shortName}
           </span>
+          <span className="shrink-0 text-[9px] font-bold text-slate-400">{handStr}</span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          <ConditionFaceIcon condition={player.condition} size={17} />
+          <ConditionFaceIcon condition={player.condition} size={15} />
           <button
             type="button"
             aria-label={`${player.name}の詳細`}
             onClick={() => onOpenDetail(player.id)}
-            className="inline-flex h-6 w-6 items-center justify-center rounded bg-slate-800 text-sky-300 hover:bg-slate-700"
+            className="inline-flex h-5 w-5 items-center justify-center rounded bg-slate-800 text-sky-300 hover:bg-slate-700"
           >
-            <Eye className="h-3.5 w-3.5" />
+            <Eye className="h-3 w-3" />
           </button>
         </div>
       </div>
 
-      {/* 本体：左＝基礎能力6種 / 右＝弾道・成績・守備適性ミニ球場マップ */}
-      <div className="mt-1.5 grid grid-cols-[minmax(0,1fr)_78px] items-start gap-1.5 tabular-nums">
-        <div className="space-y-0.5 text-[11px]">
-          <div className="text-[9px] font-bold text-slate-400">
-            {handStr} #{player.uniformNumber}
-          </div>
+      {/* 本体：左＝基礎能力6種（極タイト） / 右＝弾道・成績・守備適性ミニ球場マップ */}
+      <div className="mt-1 grid grid-cols-[minmax(0,1fr)_68px] items-center gap-1 tabular-nums">
+        <div className="space-y-0.5 text-[10px]">
           {[
             { label: 'ミ', val: player.batter.contact },
             { label: 'パ', val: player.batter.power },
@@ -154,35 +152,36 @@ function BatterCompareCard({
           ].map((row) => (
             <div
               key={row.label}
-              className="flex items-center justify-between rounded bg-slate-950/75 px-1.5 py-0.5"
+              className="flex items-center justify-between rounded bg-slate-950/75 px-1.5 py-[1px]"
             >
-              <span className="text-[10px] font-bold text-slate-400">{row.label}</span>
+              <span className="text-[9px] font-bold text-slate-400">{row.label}</span>
               <PowerproRankValue value={row.val} compact />
             </div>
           ))}
         </div>
 
-        <div className="flex flex-col items-center gap-1">
-          <div className="flex w-full items-center justify-between rounded bg-slate-950/75 px-1.5 py-0.5">
+        <div className="flex flex-col items-center gap-0.5">
+          <div className="flex w-full items-center justify-between rounded bg-slate-950/75 px-1 py-[1px]">
             <span className="text-[9px] font-bold text-slate-400">弾</span>
-            <TrajectoryArrow level={player.batter.trajectory} />
+            <span className="scale-90 origin-right">
+              <TrajectoryArrow level={player.batter.trajectory} />
+            </span>
           </div>
-          <div className="w-full rounded bg-slate-950/75 px-1.5 py-1 text-[10px] leading-tight text-slate-300">
+          <div className="w-full rounded bg-slate-950/75 px-1 py-0.5 text-[9px] leading-tight text-slate-300">
             <div className="flex justify-between">
               <span className="text-slate-500">率</span>
               <strong className="text-emerald-300">{formatAvg(sb.hits, sb.ab)}</strong>
             </div>
             <div className="flex justify-between">
-              <span className="text-slate-500">本</span>
-              <strong className="text-amber-300">{sb.hr}</strong>
-            </div>
-            <div className="flex justify-between">
-              <span className="text-slate-500">点</span>
-              <strong className="text-white">{sb.rbi}</strong>
+              <span className="text-slate-500">本/点</span>
+              <strong className="text-amber-300">
+                {sb.hr}/{sb.rbi}
+              </strong>
             </div>
           </div>
-          {/* パワプロ風 守備適性ミニ球場マップ */}
-          <FieldingPositionMap player={player} size="sm" />
+          <div className="-mt-0.5 scale-90">
+            <FieldingPositionMap player={player} size="sm" />
+          </div>
         </div>
       </div>
     </div>
@@ -213,14 +212,14 @@ function PitcherCompareCard({
   if (!player || !player.pitcher) {
     return (
       <div
-        className={`flex min-h-[186px] flex-col items-center justify-center rounded-xl border border-dashed p-3 text-center ${
+        className={`flex min-h-[146px] flex-col items-center justify-center rounded-xl border border-dashed p-2 text-center ${
           accent === 'amber' ? 'border-amber-500/40 bg-slate-900/50' : 'border-sky-500/40 bg-slate-900/50'
         }`}
       >
         <span className={`rounded px-1.5 py-0.5 text-[10px] font-black ${badgeCls}`}>
           {slotLabel}
         </span>
-        <p className="mt-2 text-[11px] font-semibold text-slate-400">{emptyHint}</p>
+        <p className="mt-1.5 text-[11px] font-semibold text-slate-400">{emptyHint}</p>
       </div>
     );
   }
@@ -229,46 +228,46 @@ function PitcherCompareCard({
   const sp = player.seasonStats.pitching;
 
   return (
-    <div className={`rounded-xl border-2 p-2 shadow-lg ${borderCls}`}>
-      <div className="flex items-center justify-between gap-1 border-b border-slate-800 pb-1.5">
+    <div className={`rounded-xl border-2 p-1.5 shadow-lg ${borderCls}`}>
+      <div className="flex items-center justify-between gap-1 border-b border-slate-800 pb-1">
         <div className="flex min-w-0 items-center gap-1">
           <span className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-black ${badgeCls}`}>
             {slotLabel}
           </span>
-          <span className="truncate rounded border border-rose-400/60 bg-rose-500/30 px-1.5 py-0.5 text-xs font-black text-rose-100">
+          <span className="truncate rounded border border-rose-400/60 bg-rose-500/30 px-1 py-0.2 text-[11px] font-black leading-tight text-rose-100">
             {shortName}
           </span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
-          <ConditionFaceIcon condition={player.condition} size={17} />
+          <ConditionFaceIcon condition={player.condition} size={15} />
           <button
             type="button"
             aria-label={`${player.name}の詳細`}
             onClick={() => onOpenDetail(player.id)}
-            className="inline-flex h-6 w-6 items-center justify-center rounded bg-slate-800 text-sky-300 hover:bg-slate-700"
+            className="inline-flex h-5 w-5 items-center justify-center rounded bg-slate-800 text-sky-300 hover:bg-slate-700"
           >
-            <Eye className="h-3.5 w-3.5" />
+            <Eye className="h-3 w-3" />
           </button>
         </div>
       </div>
 
-      {/* 球速・コン・スタ・成績 */}
-      <div className="mt-1.5 grid grid-cols-3 gap-1 text-center tabular-nums">
-        <div className="rounded bg-slate-950/80 py-1">
+      {/* 球速・コン・スタ + 成績 */}
+      <div className="mt-1 grid grid-cols-3 gap-1 text-center tabular-nums">
+        <div className="rounded bg-slate-950/80 py-0.5">
           <div className="text-[8px] text-slate-400">球速</div>
-          <div className="text-xs font-black text-white">{player.pitcher.velocity}</div>
+          <div className="text-[11px] font-black text-white">{player.pitcher.velocity}</div>
         </div>
-        <div className="rounded bg-slate-950/80 py-1">
+        <div className="rounded bg-slate-950/80 py-0.5">
           <div className="text-[8px] text-slate-400">コン</div>
           <PowerproRankValue value={player.pitcher.control} compact />
         </div>
-        <div className="rounded bg-slate-950/80 py-1">
+        <div className="rounded bg-slate-950/80 py-0.5">
           <div className="text-[8px] text-slate-400">スタ</div>
           <PowerproRankValue value={player.pitcher.stamina} compact />
         </div>
       </div>
 
-      <div className="mt-1 flex items-center justify-between rounded bg-slate-950/65 px-1.5 py-0.5 text-[10px] tabular-nums text-slate-300">
+      <div className="mt-0.5 flex items-center justify-between rounded bg-slate-950/65 px-1.5 py-[1px] text-[9px] tabular-nums text-slate-300">
         <span>
           防 <strong className="text-emerald-300">{formatEra(sp.earnedRuns, sp.outsPitched)}</strong>
         </span>
@@ -278,7 +277,7 @@ function PitcherCompareCard({
         <span>疲{player.fatigue}%</span>
       </div>
 
-      <div className="mt-1 rounded-lg border border-slate-800 bg-slate-950/80 p-0.5">
+      <div className="mt-1 max-h-[100px] overflow-hidden rounded-lg border border-slate-800 bg-slate-950/80 p-0.5">
         <PitchArsenalChart
           pitches={player.pitcher.pitches}
           throwHand={player.throwHand}
@@ -489,12 +488,12 @@ export function RosterPage() {
   };
 
   return (
-    <div className="space-y-2.5">
-      {/* 超コンパクト上段バー */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-900 p-1">
+    <div className="space-y-1.5">
+      {/* 1行完結の超スリムヘッダー（タブ＋おまかせを横1列に集約） */}
+      <div className="flex items-center justify-between gap-1.5">
+        <div className="flex items-center gap-0.5 rounded-lg border border-slate-800 bg-slate-900 p-0.5">
           {[
-            { id: 'LIST' as const, label: '能力一覧・練習' },
+            { id: 'LIST' as const, label: '能力一覧' },
             { id: 'LINEUP' as const, label: 'スタメン' },
             { id: 'PITCHING' as const, label: '投手起用' },
           ].map((t) => (
@@ -508,7 +507,7 @@ export function RosterPage() {
                 setPitchSelA(null);
                 setPitchSelB(null);
               }}
-              className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-black transition ${
+              className={`h-7 rounded-md px-2.5 text-[11px] font-black transition sm:px-3 sm:text-xs ${
                 tab === t.id
                   ? 'bg-emerald-500 text-slate-950'
                   : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -519,9 +518,9 @@ export function RosterPage() {
           ))}
         </div>
 
-        <div className="flex flex-wrap items-center gap-1.5 text-[11px] font-bold tabular-nums">
-          <span className="rounded bg-slate-900 px-2 py-1 text-slate-200 ring-1 ring-slate-800">
-            1軍 <strong className="text-sky-300">{ichiGunCount}</strong>/31 ・ 計
+        <div className="flex items-center gap-1.5 text-[10px] font-bold tabular-nums">
+          <span className="hidden rounded bg-slate-900 px-2 py-1 text-slate-200 ring-1 ring-slate-800 sm:inline">
+            1軍 <strong className="text-sky-300">{ichiGunCount}</strong>/31・計
             {allTeamPlayers.length}
           </span>
           <span className="hidden rounded bg-slate-900 px-2 py-1 text-slate-300 ring-1 ring-slate-800 md:inline">
@@ -538,9 +537,9 @@ export function RosterPage() {
               setPitchSelB(null);
               showToast('ベストオーダー・ローテを自動編成しました');
             }}
-            className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25"
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25"
           >
-            <Sparkles className="h-3.5 w-3.5" />
+            <Sparkles className="h-3 w-3" />
             おまかせ
           </button>
         </div>
@@ -968,29 +967,29 @@ export function RosterPage() {
           タブ2: スタメン（横並び2カード能力比較 ＋ 2ステップ入れ替え決定）
          ======================================================================== */}
       {tab === 'LINEUP' && (
-        <div className="space-y-2">
-          {/* 上部：横並び2カード能力比較（スマホでも2枚横並び・守備適性ミニマップ付き） */}
-          <div className="grid grid-cols-2 gap-2">
+        <div className="space-y-1.5">
+          {/* 上部：横並び2カード能力比較（省スペース版） */}
+          <div className="grid grid-cols-2 gap-1.5">
             <BatterCompareCard
               player={lineupPlayerA}
-              slotLabel="選択A"
+              slotLabel="A"
               accent="amber"
-              emptyHint="1人目をタップして選択"
+              emptyHint="1人目をタップ"
               onOpenDetail={openPlayerModal}
             />
             <BatterCompareCard
               player={lineupPlayerB}
-              slotLabel="比較B"
+              slotLabel="B"
               accent="sky"
-              emptyHint={lineupPlayerA ? '2人目をタップして比較・入替' : '2人目で左右比較できます'}
+              emptyHint={lineupPlayerA ? '2人目で比較・入替' : '2人目で左右比較'}
               onOpenDetail={openPlayerModal}
             />
           </div>
 
-          {/* 2ステップ入れ替え決定バー ＋ DH切替 */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/90 px-2.5 py-1.5">
-            <div className="flex items-center gap-1.5">
-              <div className="flex rounded-lg bg-slate-950 p-0.5 ring-1 ring-slate-800">
+          {/* 1行極スリム操作バー（DH切替 ＋ 解除 ＋ 入れ替え決定） */}
+          <div className="flex items-center justify-between gap-1.5 rounded-lg border border-slate-800 bg-slate-900/90 px-2 py-1">
+            <div className="flex items-center gap-1.5 min-w-0">
+              <div className="flex shrink-0 rounded bg-slate-950 p-0.5 ring-1 ring-slate-800">
                 <button
                   type="button"
                   onClick={() => {
@@ -998,7 +997,7 @@ export function RosterPage() {
                     setLineupSelA(null);
                     setLineupSelB(null);
                   }}
-                  className={`rounded px-2 py-1 text-[11px] font-bold ${
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
                     !useDHView ? 'bg-slate-700 text-white' : 'text-slate-400'
                   }`}
                 >
@@ -1011,29 +1010,25 @@ export function RosterPage() {
                     setLineupSelA(null);
                     setLineupSelB(null);
                   }}
-                  className={`rounded px-2 py-1 text-[11px] font-bold ${
+                  className={`rounded px-1.5 py-0.5 text-[10px] font-bold ${
                     useDHView ? 'bg-slate-700 text-white' : 'text-slate-400'
                   }`}
                 >
                   DH有
                 </button>
               </div>
-              {!lineupSelA && (
-                <span className="text-[11px] text-slate-400">2人選ぶと左右比較＆入替できます</span>
-              )}
-              {lineupSelA && !lineupSelB && (
-                <span className="text-[11px] font-bold text-amber-300">
-                  比較・入替したい2人目をタップ
-                </span>
-              )}
-              {lineupSelA && lineupSelB && !canConfirmLineupSwap && (
-                <span className="text-[11px] text-sky-300">
-                  比較中（スタメン野手を含むと入替可）
-                </span>
-              )}
+              <span className="truncate text-[10px] text-slate-400">
+                {!lineupSelA
+                  ? '2人タップで比較・入替'
+                  : !lineupSelB
+                    ? '2人目をタップ'
+                    : canConfirmLineupSwap
+                      ? '入替準備OK'
+                      : '比較中'}
+              </span>
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1">
               {(lineupSelA || lineupSelB) && (
                 <button
                   type="button"
@@ -1041,9 +1036,9 @@ export function RosterPage() {
                     setLineupSelA(null);
                     setLineupSelB(null);
                   }}
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-[11px] font-bold text-slate-300 hover:text-white"
+                  className="inline-flex h-7 items-center gap-0.5 rounded-md border border-slate-700 bg-slate-800 px-2 text-[10px] font-bold text-slate-300 hover:text-white"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="h-3 w-3" />
                   解除
                 </button>
               )}
@@ -1051,21 +1046,21 @@ export function RosterPage() {
                 type="button"
                 disabled={!canConfirmLineupSwap}
                 onClick={handleConfirmLineupSwap}
-                className="inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-500 px-3 text-xs font-black text-slate-950 shadow transition hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
+                className="inline-flex h-7 items-center gap-1 rounded-md bg-emerald-500 px-2.5 text-[11px] font-black text-slate-950 shadow transition hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
               >
-                <ArrowLeftRight className="h-3.5 w-3.5" />
+                <ArrowLeftRight className="h-3 w-3" />
                 入れ替え決定
               </button>
             </div>
           </div>
 
-          {/* スマホでも左右2ペイン横並び：左＝スタメン1〜9、右＝控え */}
-          <div className="grid grid-cols-[minmax(0,1.22fr)_minmax(0,1fr)] gap-2">
-            <section className="rounded-xl border border-slate-800 bg-slate-900/90 p-2">
-              <div className="mb-1.5 rounded bg-blue-600/35 px-2 py-0.5 text-center text-[11px] font-black text-blue-100">
+          {/* スマホでも左右2ペイン横並び：左＝スタメン1〜9、右＝控え（行間圧縮で1〜9一望） */}
+          <div className="grid grid-cols-[minmax(0,1.22fr)_minmax(0,1fr)] gap-1.5">
+            <section className="rounded-xl border border-slate-800 bg-slate-900/90 p-1.5">
+              <div className="mb-1 rounded bg-blue-600/35 px-2 py-0.5 text-center text-[10px] font-black text-blue-100">
                 スターティングオーダー
               </div>
-              <div className="space-y-1">
+              <div className="space-y-0.5">
                 {lineup.map((slot, idx) => {
                   const p = game.players[slot.playerId];
                   if (!p) return null;
@@ -1084,7 +1079,7 @@ export function RosterPage() {
                           playerId: p.id,
                         })
                       }
-                      className={`grid w-full grid-cols-[14px_18px_minmax(0,1fr)_22px] items-center gap-1 rounded-lg border px-1.5 py-1 text-left transition ${
+                      className={`grid w-full grid-cols-[13px_16px_minmax(0,1fr)_20px] items-center gap-1 rounded-md border px-1 py-0.5 text-left transition ${
                         isA
                           ? 'border-amber-400 bg-amber-500/20 ring-1 ring-amber-400'
                           : isB
@@ -1092,22 +1087,22 @@ export function RosterPage() {
                             : 'border-slate-800 bg-slate-950/70 hover:border-slate-700'
                       }`}
                     >
-                      <span className="text-center text-xs font-black text-sky-300 tabular-nums">
+                      <span className="text-center text-[11px] font-black text-sky-300 tabular-nums">
                         {slot.order}
                       </span>
                       <span className="flex justify-center">
                         <PowerproRankLetter value={calcPlayerOverall(p)} />
                       </span>
                       <span
-                        className={`flex min-w-0 items-center justify-between gap-0.5 rounded border px-1.5 py-0.5 ${st.bg} ${st.border}`}
+                        className={`flex min-w-0 items-center justify-between gap-0.5 rounded border px-1 py-[1px] ${st.bg} ${st.border}`}
                       >
-                        <span className={`truncate text-xs font-black ${st.text}`}>
+                        <span className={`truncate text-[11px] font-black ${st.text}`}>
                           {shortName}
                         </span>
-                        <ConditionFaceIcon condition={p.condition} size={14} />
+                        <ConditionFaceIcon condition={p.condition} size={13} />
                       </span>
                       <span
-                        className={`inline-flex h-5 w-5 items-center justify-center rounded text-[10px] font-black ${st.badgeBg}`}
+                        className={`inline-flex h-[18px] w-[18px] items-center justify-center rounded text-[9px] font-black ${st.badgeBg}`}
                       >
                         {POSITION_LABELS[slot.position]}
                       </span>
@@ -1117,11 +1112,11 @@ export function RosterPage() {
               </div>
             </section>
 
-            <section className="rounded-xl border border-slate-800 bg-slate-900/90 p-2">
-              <div className="mb-1.5 rounded bg-slate-700/70 px-2 py-0.5 text-center text-[11px] font-black text-slate-100">
+            <section className="rounded-xl border border-slate-800 bg-slate-900/90 p-1.5">
+              <div className="mb-1 rounded bg-slate-700/70 px-2 py-0.5 text-center text-[10px] font-black text-slate-100">
                 控え（{benchBatters.length}）
               </div>
-              <div className="max-h-[370px] space-y-1 overflow-y-auto pr-0.5">
+              <div className="max-h-[340px] space-y-0.5 overflow-y-auto pr-0.5">
                 {benchBatters.map((p) => {
                   const st = getPositionPlateStyle(p.primaryPosition);
                   const shortName = getShortPlayerName(p.name, p.isForeign);
@@ -1134,7 +1129,7 @@ export function RosterPage() {
                       onClick={() =>
                         handleSelectLineupTarget({ source: 'BENCH', playerId: p.id })
                       }
-                      className={`grid w-full grid-cols-[18px_minmax(0,1fr)_20px] items-center gap-1 rounded-lg border px-1.5 py-1 text-left transition ${
+                      className={`grid w-full grid-cols-[16px_minmax(0,1fr)_18px] items-center gap-1 rounded-md border px-1 py-0.5 text-left transition ${
                         isA
                           ? 'border-amber-400 bg-amber-500/20 ring-1 ring-amber-400'
                           : isB
@@ -1146,15 +1141,15 @@ export function RosterPage() {
                         <PowerproRankLetter value={calcPlayerOverall(p)} />
                       </span>
                       <span
-                        className={`flex min-w-0 items-center justify-between gap-0.5 rounded border px-1.5 py-0.5 ${st.bg} ${st.border}`}
+                        className={`flex min-w-0 items-center justify-between gap-0.5 rounded border px-1 py-[1px] ${st.bg} ${st.border}`}
                       >
-                        <span className={`truncate text-xs font-black ${st.text}`}>
+                        <span className={`truncate text-[11px] font-black ${st.text}`}>
                           {shortName}
                         </span>
-                        <ConditionFaceIcon condition={p.condition} size={14} />
+                        <ConditionFaceIcon condition={p.condition} size={13} />
                       </span>
                       <span
-                        className={`inline-flex h-5 w-5 items-center justify-center rounded text-[10px] font-black ${st.badgeBg}`}
+                        className={`inline-flex h-[18px] w-[18px] items-center justify-center rounded text-[9px] font-black ${st.badgeBg}`}
                       >
                         {POSITION_LABELS[p.primaryPosition]}
                       </span>
@@ -1168,44 +1163,39 @@ export function RosterPage() {
       )}
 
       {/* ========================================================================
-          タブ3: 投手起用（横並び2カード比較 ＋ 2ステップ入替決定 ＋ 全役割2列配置）
+          タブ3: 投手起用（横並び2カード比較 ＋ 極スリム決定バー ＋ 全役割2列配置）
          ======================================================================== */}
       {tab === 'PITCHING' && (
-        <div className="space-y-2.5">
-          {/* 上部：横並び2カード投手比較（スマホでも2枚横並び） */}
-          <div className="grid grid-cols-2 gap-2">
+        <div className="space-y-1.5">
+          <div className="grid grid-cols-2 gap-1.5">
             <PitcherCompareCard
               player={pitcherPlayerA}
-              slotLabel="選択A"
+              slotLabel="A"
               accent="amber"
-              emptyHint="1人目の投手をタップ"
+              emptyHint="1人目をタップ"
               onOpenDetail={openPlayerModal}
             />
             <PitcherCompareCard
               player={pitcherPlayerB}
-              slotLabel="比較B"
+              slotLabel="B"
               accent="sky"
-              emptyHint={pitcherPlayerA ? '2人目をタップして比較・入替' : '2人目で左右比較できます'}
+              emptyHint={pitcherPlayerA ? '2人目で比較・入替' : '2人目で左右比較'}
               onOpenDetail={openPlayerModal}
             />
           </div>
 
-          {/* 2ステップ登板順入れ替え決定バー */}
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/90 px-2.5 py-1.5">
-            <div className="text-[11px] text-slate-400">
-              {!pitchSelA && '投手を2人選ぶと能力・変化球を左右比較できます'}
-              {pitchSelA && !pitchSelB && (
-                <span className="font-bold text-amber-300">比較・入替したい2人目をタップ</span>
-              )}
-              {pitchSelA && pitchSelB && !canConfirmRotationSwap && (
-                <span className="text-sky-300">比較中（先発同士を選ぶと登板順を入替可能）</span>
-              )}
-              {canConfirmRotationSwap && (
-                <span className="font-bold text-emerald-300">先発ローテ登板順を入れ替え可能</span>
-              )}
+          <div className="flex items-center justify-between gap-1.5 rounded-lg border border-slate-800 bg-slate-900/90 px-2 py-1">
+            <div className="truncate text-[10px] text-slate-400">
+              {!pitchSelA
+                ? '2人タップで比較（先発同士で登板順入替）'
+                : !pitchSelB
+                  ? '2人目をタップ'
+                  : canConfirmRotationSwap
+                    ? '先発ローテ入替OK'
+                    : '比較中'}
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex shrink-0 items-center gap-1">
               {(pitchSelA || pitchSelB) && (
                 <button
                   type="button"
@@ -1213,9 +1203,9 @@ export function RosterPage() {
                     setPitchSelA(null);
                     setPitchSelB(null);
                   }}
-                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-[11px] font-bold text-slate-300 hover:text-white"
+                  className="inline-flex h-7 items-center gap-0.5 rounded-md border border-slate-700 bg-slate-800 px-2 text-[10px] font-bold text-slate-300 hover:text-white"
                 >
-                  <X className="h-3.5 w-3.5" />
+                  <X className="h-3 w-3" />
                   解除
                 </button>
               )}
@@ -1223,9 +1213,9 @@ export function RosterPage() {
                 type="button"
                 disabled={!canConfirmRotationSwap}
                 onClick={handleConfirmRotationSwap}
-                className="inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-500 px-3 text-xs font-black text-slate-950 shadow transition hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
+                className="inline-flex h-7 items-center gap-1 rounded-md bg-emerald-500 px-2.5 text-[11px] font-black text-slate-950 shadow transition hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
               >
-                <ArrowLeftRight className="h-3.5 w-3.5" />
+                <ArrowLeftRight className="h-3 w-3" />
                 登板順を入替
               </button>
             </div>
