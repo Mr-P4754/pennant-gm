@@ -1,0 +1,353 @@
+import type { PitchCategory, PitchEntry, Position } from '../../types/player';
+import { PITCH_LABELS, toRank, type AbilityRank } from '../../engine/rank';
+
+/** ポジション区分（投・捕・内・外）ごとのパワプロ風カラープレート定義 */
+export function getPositionPlateStyle(pos: Position | 'DH'): {
+  bg: string;
+  border: string;
+  text: string;
+  badgeBg: string;
+  group: 'P' | 'C' | 'IF' | 'OF' | 'DH';
+} {
+  if (pos === 'P') {
+    return {
+      bg: 'bg-gradient-to-r from-rose-500/35 to-pink-500/25',
+      border: 'border-rose-400/60',
+      text: 'text-rose-100',
+      badgeBg: 'bg-rose-500 text-white',
+      group: 'P',
+    };
+  }
+  if (pos === 'C') {
+    return {
+      bg: 'bg-gradient-to-r from-sky-500/35 to-cyan-500/25',
+      border: 'border-sky-400/60',
+      text: 'text-sky-100',
+      badgeBg: 'bg-sky-500 text-slate-950',
+      group: 'C',
+    };
+  }
+  if (pos === '1B' || pos === '2B' || pos === '3B' || pos === 'SS') {
+    return {
+      bg: 'bg-gradient-to-r from-amber-500/35 to-yellow-500/25',
+      border: 'border-amber-400/60',
+      text: 'text-amber-100',
+      badgeBg: 'bg-amber-400 text-slate-950',
+      group: 'IF',
+    };
+  }
+  if (pos === 'DH') {
+    return {
+      bg: 'bg-gradient-to-r from-violet-500/35 to-purple-500/25',
+      border: 'border-violet-400/60',
+      text: 'text-violet-100',
+      badgeBg: 'bg-violet-400 text-slate-950',
+      group: 'DH',
+    };
+  }
+  return {
+    bg: 'bg-gradient-to-r from-emerald-500/35 to-green-500/25',
+    border: 'border-emerald-400/60',
+    text: 'text-emerald-100',
+    badgeBg: 'bg-emerald-500 text-slate-950',
+    group: 'OF',
+  };
+}
+
+/** パワプロ風 S〜G ランク文字の色クラス */
+export function getPowerproRankTextClass(rank: AbilityRank): string {
+  switch (rank) {
+    case 'S':
+      return 'text-pink-400 drop-shadow-[0_0_6px_rgba(244,114,182,0.5)]';
+    case 'A':
+      return 'text-rose-400';
+    case 'B':
+      return 'text-red-400';
+    case 'C':
+      return 'text-orange-400';
+    case 'D':
+      return 'text-amber-300';
+    case 'E':
+      return 'text-emerald-400';
+    case 'F':
+      return 'text-sky-400';
+    case 'G':
+      return 'text-slate-400';
+  }
+}
+
+/** パワプロ風「ランク大文字＋数値」表示 */
+export function PowerproRankValue({
+  value,
+  compact = false,
+}: {
+  value: number;
+  compact?: boolean;
+}) {
+  const rank = toRank(value);
+  const color = getPowerproRankTextClass(rank);
+  return (
+    <span className="inline-flex items-baseline gap-1.5 tabular-nums">
+      <span
+        className={`font-black leading-none ${color} ${compact ? 'text-base' : 'text-xl'}`}
+      >
+        {rank}
+      </span>
+      <span
+        className={`font-extrabold text-slate-100 ${compact ? 'text-xs' : 'text-sm'}`}
+      >
+        {Math.round(value)}
+      </span>
+    </span>
+  );
+}
+
+/** パワプロ風の調子顔アイコン（絶好調ピンク〜絶不調紫） */
+export function ConditionFaceIcon({
+  condition,
+  size = 20,
+}: {
+  condition: -2 | -1 | 0 | 1 | 2;
+  size?: number;
+}) {
+  const styles = {
+    2: { fill: '#f43f5e', stroke: '#fda4af', label: '絶好調' },
+    1: { fill: '#f97316', stroke: '#fdba74', label: '好調' },
+    0: { fill: '#facc15', stroke: '#fef08a', label: '普通' },
+    [-1]: { fill: '#38bdf8', stroke: '#bae6fd', label: '不調' },
+    [-2]: { fill: '#8b5cf6', stroke: '#c4b5fd', label: '絶不調' },
+  }[condition];
+
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 24 24"
+      className="shrink-0"
+      role="img"
+      aria-label={styles.label}
+    >
+      <title>{styles.label}</title>
+      <circle cx="12" cy="12" r="10.5" fill={styles.fill} stroke={styles.stroke} strokeWidth="1.5" />
+      {/* 目 */}
+      {condition === 2 ? (
+        <>
+          <path d="M7.5 10 Q9 8 10.5 10" fill="none" stroke="#1e293b" strokeWidth="1.8" strokeLinecap="round" />
+          <path d="M13.5 10 Q15 8 16.5 10" fill="none" stroke="#1e293b" strokeWidth="1.8" strokeLinecap="round" />
+        </>
+      ) : (
+        <>
+          <circle cx="8.8" cy="10" r="1.35" fill="#1e293b" />
+          <circle cx="15.2" cy="10" r="1.35" fill="#1e293b" />
+        </>
+      )}
+      {/* 口 */}
+      {condition >= 1 && (
+        <path
+          d={condition === 2 ? 'M7.5 13.8 Q12 18.2 16.5 13.8' : 'M8.5 14.2 Q12 17 15.5 14.2'}
+          fill="none"
+          stroke="#1e293b"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+        />
+      )}
+      {condition === 0 && (
+        <line x1="8.8" y1="15" x2="15.2" y2="15" stroke="#1e293b" strokeWidth="1.8" strokeLinecap="round" />
+      )}
+      {condition <= -1 && (
+        <path
+          d={condition === -2 ? 'M7.8 16.8 Q12 13 16.2 16.8' : 'M8.5 16.2 Q12 13.8 15.5 16.2'}
+          fill="none"
+          stroke="#1e293b"
+          strokeWidth="1.8"
+          strokeLinecap="round"
+        />
+      )}
+    </svg>
+  );
+}
+
+/** パワプロ風の弾道矢印アイコン（1〜4） */
+export function TrajectoryArrow({ level }: { level: 1 | 2 | 3 | 4 }) {
+  const cfg = {
+    1: { angle: 0, color: '#38bdf8' },
+    2: { angle: -22, color: '#facc15' },
+    3: { angle: -44, color: '#f97316' },
+    4: { angle: -66, color: '#ec4899' },
+  }[level];
+
+  return (
+    <span className="inline-flex items-center gap-1.5">
+      <svg width="22" height="22" viewBox="0 0 24 24" className="shrink-0">
+        <g transform={`rotate(${cfg.angle} 12 12)`}>
+          <path
+            d="M4 12 H15 M11 7 L18 12 L11 17"
+            fill="none"
+            stroke={cfg.color}
+            strokeWidth="3.2"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </g>
+      </svg>
+      <span className="text-base font-black tabular-nums text-white">{level}</span>
+    </span>
+  );
+}
+
+/** 球種ごとの方向マッピング（右投げ基準：左投げ時は左右反転） */
+type PitchDir = 'LEFT' | 'DOWN_LEFT' | 'DOWN' | 'DOWN_RIGHT' | 'RIGHT';
+
+function getPitchDirection(type: PitchCategory, throwHand: 'R' | 'L'): PitchDir {
+  const baseRight: Record<PitchCategory, PitchDir> = {
+    SLIDER: 'RIGHT',
+    CUTTER: 'RIGHT',
+    CURVE: 'DOWN_RIGHT',
+    FORK: 'DOWN',
+    CHANGEUP: 'DOWN',
+    SINKER: 'DOWN_LEFT',
+    SCHUT: 'LEFT',
+  };
+  const dir = baseRight[type];
+  if (throwHand === 'R') return dir;
+  // 左投げは左右反転
+  if (dir === 'RIGHT') return 'LEFT';
+  if (dir === 'LEFT') return 'RIGHT';
+  if (dir === 'DOWN_RIGHT') return 'DOWN_LEFT';
+  if (dir === 'DOWN_LEFT') return 'DOWN_RIGHT';
+  return 'DOWN';
+}
+
+/** パワプロ風の6方向変化球チャート SVG */
+export function PitchArsenalChart({
+  pitches,
+  throwHand,
+  compact = false,
+}: {
+  pitches: PitchEntry[];
+  throwHand: 'R' | 'L';
+  compact?: boolean;
+}) {
+  // 方向ごとに最も高い変化球を割り当て（同方向複数時はレベル合算の上限7＆併記）
+  const dirMap = new Map<PitchDir, { level: number; labels: string[] }>();
+  for (const entry of pitches) {
+    const dir = getPitchDirection(entry.type, throwHand);
+    const prev = dirMap.get(dir);
+    if (!prev) {
+      dirMap.set(dir, { level: entry.level, labels: [PITCH_LABELS[entry.type]] });
+    } else {
+      dirMap.set(dir, {
+        level: Math.max(prev.level, entry.level),
+        labels: [...prev.labels, PITCH_LABELS[entry.type]],
+      });
+    }
+  }
+
+  const dirs: Array<{
+    key: PitchDir;
+    angleDeg: number;
+    labelX: number;
+    labelY: number;
+    anchor: 'start' | 'middle' | 'end';
+  }> = [
+    { key: 'LEFT', angleDeg: 180, labelX: 28, labelY: 70, anchor: 'middle' },
+    { key: 'DOWN_LEFT', angleDeg: 135, labelX: 46, labelY: 146, anchor: 'middle' },
+    { key: 'DOWN', angleDeg: 90, labelX: 120, labelY: 162, anchor: 'middle' },
+    { key: 'DOWN_RIGHT', angleDeg: 45, labelX: 194, labelY: 146, anchor: 'middle' },
+    { key: 'RIGHT', angleDeg: 0, labelX: 212, labelY: 70, anchor: 'middle' },
+  ];
+
+  const cx = 120;
+  const cy = 66;
+
+  return (
+    <div className="w-full">
+      <svg
+        viewBox="0 0 240 172"
+        className={`mx-auto w-full select-none ${compact ? 'max-w-[200px]' : 'max-w-[250px]'}`}
+      >
+        {/* ストレート（上方向ラベル） */}
+        <text
+          x={cx}
+          y="16"
+          textAnchor="middle"
+          className="fill-slate-300 text-[10px] font-bold"
+        >
+          ストレート
+        </text>
+        <line x1={cx} y1="24" x2={cx} y2="48" stroke="#38bdf8" strokeWidth="5" strokeLinecap="round" opacity="0.7" />
+
+        {/* 5方向ゲージ */}
+        {dirs.map((d) => {
+          const info = dirMap.get(d.key);
+          const lv = info?.level ?? 0;
+          const rad = (d.angleDeg * Math.PI) / 180;
+
+          return (
+            <g key={d.key}>
+              {/* 7段階の目盛りブロック */}
+              {Array.from({ length: 7 }, (_, i) => {
+                const seg = i + 1;
+                const dist = 20 + i * 8.2;
+                const sx = cx + Math.cos(rad) * dist;
+                const sy = cy + Math.sin(rad) * dist;
+                const active = seg <= lv;
+                const segColor = !active
+                  ? '#1e293b'
+                  : seg >= 6
+                    ? '#f43f5e'
+                    : seg >= 4
+                      ? '#f59e0b'
+                      : '#38bdf8';
+                return (
+                  <rect
+                    key={seg}
+                    x={sx - 3.5}
+                    y={sy - 3.5}
+                    width="7"
+                    height="7"
+                    rx="1.5"
+                    transform={`rotate(${d.angleDeg} ${sx} ${sy})`}
+                    fill={segColor}
+                    stroke={active ? '#f8fafc' : '#334155'}
+                    strokeWidth={active ? '0.6' : '0.8'}
+                  />
+                );
+              })}
+
+              {/* 球種名ラベル */}
+              {info && (
+                <text
+                  x={d.labelX}
+                  y={d.labelY}
+                  textAnchor={d.anchor}
+                  className="fill-sky-200 text-[9.5px] font-bold"
+                >
+                  {info.labels[0]}
+                  {info.labels.length > 1 ? '+' : ''} {info.level}
+                </text>
+              )}
+            </g>
+          );
+        })}
+
+        {/* 中央の野球ボール */}
+        <circle cx={cx} cy={cy} r="12" fill="#f8fafc" stroke="#94a3b8" strokeWidth="1.5" />
+        <path
+          d={`M${cx - 5},${cy - 8} Q${cx - 2},${cy} ${cx - 5},${cy + 8}`}
+          fill="none"
+          stroke="#ef4444"
+          strokeWidth="1.4"
+          strokeDasharray="2 2"
+        />
+        <path
+          d={`M${cx + 5},${cy - 8} Q${cx + 2},${cy} ${cx + 5},${cy + 8}`}
+          fill="none"
+          stroke="#ef4444"
+          strokeWidth="1.4"
+          strokeDasharray="2 2"
+        />
+      </svg>
+    </div>
+  );
+}
