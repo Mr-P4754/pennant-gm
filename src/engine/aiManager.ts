@@ -262,3 +262,170 @@ export function resolveGameLineup(
   // 欠員がある場合は自動再編成
   return buildOptimalLineup(ichiGunBatters, useDH, startingPitcherId);
 }
+
+/** 1軍から降格した野手がスタメンに含まれていれば1軍控え野手と差し替える */
+function replaceDemotedBatterInLineups(
+  team: Team,
+  players: Record<string, Player>,
+  demotedId: string,
+  preferredReplacementId?: string,
+): void {
+  const getBestBench = (lineup: LineupSlot[]): string | null => {
+    const usedIds = new Set(lineup.map((s) => s.playerId));
+    if (
+      preferredReplacementId &&
+      players[preferredReplacementId]?.rosterStatus === 'ICHI_GUN' &&
+      players[preferredReplacementId]?.primaryPosition !== 'P' &&
+      !usedIds.has(preferredReplacementId)
+    ) {
+      return preferredReplacementId;
+    }
+    const candidates = getTeamPlayers(team.id, players)
+      .filter(
+        (p) =>
+          p.primaryPosition !== 'P' &&
+          p.rosterStatus === 'ICHI_GUN' &&
+          p.injuryDays === 0 &&
+          !usedIds.has(p.id),
+      )
+      .sort((a, b) => calcBatterOverall(b) - calcBatterOverall(a));
+    return candidates[0]?.id ?? null;
+  };
+
+  for (const lineup of [team.lineupNoDH, team.lineupDH]) {
+    for (const slot of lineup) {
+      if (slot.playerId === demotedId) {
+        const replacement = getBestBench(lineup);
+        if (replacement) {
+          slot.playerId = replacement;
+        }
+      }
+    }
+  }
+}
+
+/** 1軍昇格・2軍降格を安全に実行する（最大31名・ケガ制限・役割整理込み） */
+export function toggleRosterStatusInTeam(
+  team: Team,
+  players: Record<string, Player>,
+  playerId: string,
+): { ok: boolean; newStatus?: 'ICHI_GUN' | 'NI_GUN'; reason?: string } {
+  const player = players[playerId];
+  if (!player || player.teamId !== team.id || player.isRetired) {
+    return { ok: false, reason: '自球団の選手ではありません' };
+  }
+
+  if (player.rosterStatus === 'NI_GUN') {
+    if (player.injuryDays > 0) {
+      return {
+        ok: false,
+        reason: `${player.name}は現在ケガ療養中（復帰まであと${player.injuryDays}日）のため1軍登録できません。`,
+      };
+    }
+    const ichiCount = Object.values(players).filter(
+      (p) => p.teamId === team.id && p.rosterStatus === 'ICHI_GUN' && !p.isRetired,
+    ).length;
+    if (ichiCount >= 31) {
+      return {
+        ok: false,
+        reason: '1軍登録枠（最大31名）がいっぱいです。1軍選手も選択して「1・2軍入替」してください。',
+      };
+    }
+    player.rosterStatus = 'ICHI_GUN';
+
+    // 投手を昇格させた場合、どの役割にも入っていなければ中継ぎへ編入
+    if (
+      player.primaryPosition === 'P' &&
+      !team.rotation.includes(player.id) &&
+      team.relieverRoles.closerId !== player.id &&
+      !team.relieverRoles.setupIds.includes(player.id) &&
+      !team.relieverRoles.middleIds.includes(player.id)
+    ) {
+      team.relieverRoles.middleIds.push(player.id);
+    }
+
+    return { ok: true, newStatus: 'ICHI_GUN' };
+  }
+
+  // 1軍 → 2軍へ降格
+  player.rosterStatus = 'NI_GUN';
+  if (player.primaryPosition === 'P') {
+    team.rotation = team.rotation.filter((id) => id !== player.id);
+    if (team.relieverRoles.closerId === player.id) {
+      team.relieverRoles.closerId = null;
+    }
+    team.relieverRoles.setupIds = team.relieverRoles.setupIds.filter((id) => id !== player.id);
+    team.relieverRoles.middleIds = team.relieverRoles.middleIds.filter((id) => id !== player.id);
+  } else {
+    replaceDemotedBatterInLineups(team, players, player.id);
+  }
+
+  return { ok: true, newStatus: 'NI_GUN' };
+}
+
+/** 1軍選手と2軍選手を直接入れ替える（31名満員時でも一発入替可能） */
+export function swapIchiNiGunInTeam(
+  team: Team,
+  players: Record<string, Player>,
+  ichiGunPlayerId: string,
+  niGunPlayerId: string,
+): { ok: boolean; reason?: string } {
+  const p1 = players[ichiGunPlayerId];
+  const p2 = players[niGunPlayerId];
+  if (!p1 || !p2 || p1.teamId !== team.id || p2.teamId !== team.id || p1.isRetired || p2.isRetired) {
+    return { ok: false, reason: '自球団の選手ではありません' };
+  }
+  if (p1.rosterStatus !== 'ICHI_GUN' || p2.rosterStatus !== 'NI_GUN') {
+    return { ok: false, reason: '1軍選手と2軍選手を1名ずつ選択してください' };
+  }
+  if (p2.injuryDays > 0) {
+    return {
+      ok: false,
+      reason: `${p2.name}は現在ケガ療養中（残${p2.injuryDays}日）のため1軍登録できません`,
+    };
+  }
+
+  p1.rosterStatus = 'NI_GUN';
+  p2.rosterStatus = 'ICHI_GUN';
+
+  // 投手枠の引き継ぎ／クリーンアップ
+  const rotIdx = team.rotation.indexOf(p1.id);
+  if (rotIdx >= 0) {
+    if (p2.primaryPosition === 'P') {
+      team.rotation[rotIdx] = p2.id;
+    } else {
+      team.rotation.splice(rotIdx, 1);
+    }
+  }
+  if (team.relieverRoles.closerId === p1.id) {
+    team.relieverRoles.closerId = p2.primaryPosition === 'P' ? p2.id : null;
+  }
+  team.relieverRoles.setupIds = team.relieverRoles.setupIds
+    .map((id) => (id === p1.id ? (p2.primaryPosition === 'P' ? p2.id : '') : id))
+    .filter(Boolean);
+  team.relieverRoles.middleIds = team.relieverRoles.middleIds
+    .map((id) => (id === p1.id ? (p2.primaryPosition === 'P' ? p2.id : '') : id))
+    .filter(Boolean);
+
+  if (
+    p2.primaryPosition === 'P' &&
+    !team.rotation.includes(p2.id) &&
+    team.relieverRoles.closerId !== p2.id &&
+    !team.relieverRoles.setupIds.includes(p2.id) &&
+    !team.relieverRoles.middleIds.includes(p2.id)
+  ) {
+    team.relieverRoles.middleIds.push(p2.id);
+  }
+
+  // 野手降格時のスタメン差し替え
+  if (p1.primaryPosition !== 'P') {
+    replaceDemotedBatterInLineups(
+      team,
+      players,
+      p1.id,
+      p2.primaryPosition !== 'P' ? p2.id : undefined,
+    );
+  }
+
+  return { ok: true };
+}

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { swapIchiNiGunInTeam, toggleRosterStatusInTeam } from '../../src/engine/aiManager';
 import { createNewGameState } from '../../src/engine/generator';
 import {
   applyOffseasonGrowthAndAging,
@@ -173,5 +174,67 @@ describe('Phase 2: ライブ観戦・簡易采配・特殊能力・育成検証'
     expect(pitcher.initialAbilities).toBeDefined();
     expect(pitcher.initialAbilities!.pitcher).toBeDefined();
     expect(pitcher.initialAbilities!.recordedYear).toBe(2026);
+  });
+
+  it('1・2軍の直接入替（満員時スワップ・ローテ枠引継ぎ・スタメン補完）と昇降格制限が正常動作する', () => {
+    const state = createNewGameState(
+      { gamesPerSeason: 60, bankruptcyMode: 'penalty', autoRosterForUser: false },
+      'HRS',
+      'p2_test_6',
+      20260707,
+    );
+    const team = state.teams.HRS;
+    const ichiCountBefore = Object.values(state.players).filter(
+      (p) => p.teamId === 'HRS' && p.rosterStatus === 'ICHI_GUN',
+    ).length;
+    expect(ichiCountBefore).toBe(31);
+
+    // 満員（31名）状態では2軍選手の単独昇格はエラーになる
+    const niPitcher = Object.values(state.players).find(
+      (p) => p.teamId === 'HRS' && p.primaryPosition === 'P' && p.rosterStatus === 'NI_GUN',
+    )!;
+    expect(toggleRosterStatusInTeam(team, state.players, niPitcher.id).ok).toBe(false);
+
+    // 満員状態でも先発ローテ投手と2軍投手を直接スワップでき、ローテ枠を引き継ぐ
+    const starterId = team.rotation[0];
+    const swapPitcherRes = swapIchiNiGunInTeam(team, state.players, starterId, niPitcher.id);
+    expect(swapPitcherRes.ok).toBe(true);
+    expect(state.players[starterId].rosterStatus).toBe('NI_GUN');
+    expect(state.players[niPitcher.id].rosterStatus).toBe('ICHI_GUN');
+    expect(team.rotation[0]).toBe(niPitcher.id);
+
+    // ケガ中の2軍選手は入替できない
+    const injuredNiBatter = Object.values(state.players).find(
+      (p) => p.teamId === 'HRS' && p.primaryPosition !== 'P' && p.rosterStatus === 'NI_GUN',
+    )!;
+    const starterBatterId = team.lineupNoDH.find((s) => s.position !== 'P')!.playerId;
+    injuredNiBatter.injuryDays = 5;
+    expect(swapIchiNiGunInTeam(team, state.players, starterBatterId, injuredNiBatter.id).ok).toBe(
+      false,
+    );
+
+    // 健康な2軍野手とスタメン野手を直接スワップするとスタメン枠も自動差し替えされる
+    injuredNiBatter.injuryDays = 0;
+    const swapBatterRes = swapIchiNiGunInTeam(
+      team,
+      state.players,
+      starterBatterId,
+      injuredNiBatter.id,
+    );
+    expect(swapBatterRes.ok).toBe(true);
+    expect(state.players[starterBatterId].rosterStatus).toBe('NI_GUN');
+    expect(state.players[injuredNiBatter.id].rosterStatus).toBe('ICHI_GUN');
+    expect(team.lineupNoDH.some((s) => s.playerId === injuredNiBatter.id)).toBe(true);
+
+    // 1名降格して30名にすれば空き枠ができて単独昇格できる
+    const demoteRes = toggleRosterStatusInTeam(team, state.players, niPitcher.id);
+    expect(demoteRes.ok).toBe(true);
+    expect(demoteRes.newStatus).toBe('NI_GUN');
+    expect(team.rotation.includes(niPitcher.id)).toBe(false);
+
+    const promoteRes = toggleRosterStatusInTeam(team, state.players, starterId);
+    expect(promoteRes.ok).toBe(true);
+    expect(promoteRes.newStatus).toBe('ICHI_GUN');
+    expect(team.relieverRoles.middleIds.includes(starterId)).toBe(true);
   });
 });

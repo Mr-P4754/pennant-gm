@@ -1,7 +1,8 @@
 import { useMemo, useState } from 'react';
 import {
-  ArrowDownUp,
+  ArrowDown,
   ArrowLeftRight,
+  ArrowUp,
   ArrowUpDown,
   ChevronDown,
   Eye,
@@ -20,6 +21,7 @@ import {
   calcPlayerOverall,
   formatAvg,
   formatEra,
+  getConsolidatedPositionFits,
   getEffectivePositionFit,
   getShortPlayerName,
   isOutfieldPosition,
@@ -47,7 +49,7 @@ import {
   TrajectoryArrow,
 } from '../components/player/PowerproVisuals';
 
-type RosterTab = 'LIST' | 'LINEUP' | 'PITCHING';
+type RosterTab = 'LIST' | 'LINEUP' | 'PITCHING' | 'ROSTER_1_2';
 type CategoryTab = 'P' | 'BATTER_ALL' | 'C' | 'IF' | 'OF';
 type SortKey =
   | 'OVR'
@@ -364,6 +366,7 @@ export function RosterPage() {
     replaceLineupPlayer,
     swapRotationOrder,
     togglePlayerRosterStatus,
+    swapIchiNiGunPlayers,
     setPlayerTrainingFocus,
     bulkSetTrainingFocus,
     convertPlayerPosition,
@@ -394,6 +397,11 @@ export function RosterPage() {
   // 投手起用2ステップ選択（A＝左カード、B＝右カード）
   const [pitchSelA, setPitchSelA] = useState<PitcherSelection | null>(null);
   const [pitchSelB, setPitchSelB] = useState<PitcherSelection | null>(null);
+
+  // パワプロ風「1・2軍」タブ用状態（投/野切替・左1軍選択・右2軍選択）
+  const [gunTabKind, setGunTabKind] = useState<'P' | 'B'>('P');
+  const [rosterSelIchiId, setRosterSelIchiId] = useState<string | null>(null);
+  const [rosterSelNiId, setRosterSelNiId] = useState<string | null>(null);
 
   const userTeam = game ? game.teams[game.userTeamId] : null;
 
@@ -592,15 +600,147 @@ export function RosterPage() {
     setSelectedPlayerId(null);
   };
 
+  // =========================================================================
+  // パワプロ風「1・2軍」タブ用データ集計・操作ハンドラ
+  // =========================================================================
+  const ichiGunPitchersAll = allTeamPlayers.filter(
+    (p) => p.primaryPosition === 'P' && p.rosterStatus === 'ICHI_GUN',
+  );
+  const niGunPitchers = allTeamPlayers
+    .filter((p) => p.primaryPosition === 'P' && p.rosterStatus === 'NI_GUN')
+    .sort((a, b) => calcPlayerOverall(b) - calcPlayerOverall(a));
+
+  const posSortOrder: Record<Position, number> = {
+    P: 0,
+    C: 1,
+    '1B': 2,
+    '2B': 3,
+    '3B': 4,
+    SS: 5,
+    LF: 6,
+    CF: 6,
+    RF: 6,
+  };
+  const ichiGunBattersOrdered = allTeamPlayers
+    .filter((p) => p.primaryPosition !== 'P' && p.rosterStatus === 'ICHI_GUN')
+    .sort(
+      (a, b) =>
+        posSortOrder[a.primaryPosition] - posSortOrder[b.primaryPosition] ||
+        calcPlayerOverall(b) - calcPlayerOverall(a),
+    );
+  const niGunBatters = allTeamPlayers
+    .filter((p) => p.primaryPosition !== 'P' && p.rosterStatus === 'NI_GUN')
+    .sort((a, b) => calcPlayerOverall(b) - calcPlayerOverall(a));
+
+  const starterIdSet = new Set(
+    [...userTeam.lineupNoDH, ...userTeam.lineupDH]
+      .filter((s) => s.position !== 'P')
+      .map((s) => s.playerId),
+  );
+
+  // 1軍投手をパワプロ式に 先発 / 中継ぎ / 抑え へ分類（未割当の1軍投手も取りこぼさず中継ぎへ表示）
+  const ichiStarterPitchers = userTeam.rotation
+    .map((id) => game.players[id])
+    .filter((p): p is Player => Boolean(p && p.rosterStatus === 'ICHI_GUN' && p.primaryPosition === 'P'));
+  const ichiCloserPitcher =
+    userTeam.relieverRoles.closerId &&
+    game.players[userTeam.relieverRoles.closerId]?.rosterStatus === 'ICHI_GUN'
+      ? game.players[userTeam.relieverRoles.closerId]
+      : null;
+  const assignedStarterOrCloserIds = new Set<string>([
+    ...ichiStarterPitchers.map((p) => p.id),
+    ...(ichiCloserPitcher ? [ichiCloserPitcher.id] : []),
+  ]);
+  const orderedRelieverIds = [
+    ...userTeam.relieverRoles.setupIds,
+    ...userTeam.relieverRoles.middleIds,
+  ];
+  const ichiRelieverPitchers: Player[] = [];
+  const seenRelieverIds = new Set<string>();
+  for (const id of orderedRelieverIds) {
+    const p = game.players[id];
+    if (
+      p &&
+      p.rosterStatus === 'ICHI_GUN' &&
+      p.primaryPosition === 'P' &&
+      !assignedStarterOrCloserIds.has(p.id) &&
+      !seenRelieverIds.has(p.id)
+    ) {
+      seenRelieverIds.add(p.id);
+      ichiRelieverPitchers.push(p);
+    }
+  }
+  for (const p of ichiGunPitchersAll) {
+    if (!assignedStarterOrCloserIds.has(p.id) && !seenRelieverIds.has(p.id)) {
+      seenRelieverIds.add(p.id);
+      ichiRelieverPitchers.push(p);
+    }
+  }
+
+  const openIchiGunSlots = Math.max(0, 31 - ichiGunCount);
+
+  const rosterIchiPlayer = (() => {
+    if (!rosterSelIchiId) return null;
+    const p = game.players[rosterSelIchiId];
+    if (!p || p.rosterStatus !== 'ICHI_GUN') return null;
+    if (gunTabKind === 'P' ? p.primaryPosition !== 'P' : p.primaryPosition === 'P') return null;
+    return p;
+  })();
+
+  const rosterNiPlayer = (() => {
+    if (!rosterSelNiId) return null;
+    const p = game.players[rosterSelNiId];
+    if (!p || p.rosterStatus !== 'NI_GUN') return null;
+    if (gunTabKind === 'P' ? p.primaryPosition !== 'P' : p.primaryPosition === 'P') return null;
+    return p;
+  })();
+
+  const handleSwapIchiNi = async () => {
+    if (!rosterIchiPlayer || !rosterNiPlayer) return;
+    const res = await swapIchiNiGunPlayers(rosterIchiPlayer.id, rosterNiPlayer.id);
+    if (res.ok) {
+      showToast(
+        `${getShortPlayerName(rosterNiPlayer.name, rosterNiPlayer.isForeign)}を1軍登録・${getShortPlayerName(rosterIchiPlayer.name, rosterIchiPlayer.isForeign)}を2軍降格`,
+      );
+      setRosterSelIchiId(null);
+      setRosterSelNiId(null);
+    } else if (res.reason) {
+      showToast(res.reason);
+    }
+  };
+
+  const handleDemoteSelected = async () => {
+    if (!rosterIchiPlayer) return;
+    const res = await togglePlayerRosterStatus(rosterIchiPlayer.id);
+    if (res.ok) {
+      showToast(`${getShortPlayerName(rosterIchiPlayer.name, rosterIchiPlayer.isForeign)}を2軍へ降格しました`);
+      setRosterSelIchiId(null);
+    } else if (res.reason) {
+      showToast(res.reason);
+    }
+  };
+
+  const handlePromoteSelected = async () => {
+    if (!rosterNiPlayer) return;
+    const res = await togglePlayerRosterStatus(rosterNiPlayer.id);
+    if (res.ok) {
+      showToast(`${getShortPlayerName(rosterNiPlayer.name, rosterNiPlayer.isForeign)}を1軍登録しました`);
+      setRosterSelNiId(null);
+    } else if (res.reason) {
+      showToast(res.reason);
+    }
+  };
+
   return (
-    <div className="space-y-1.5">
-      {/* 1行完結の超スリムヘッダー（タブ＋おまかせを横1列に集約） */}
-      <div className="flex items-center justify-between gap-1.5">
+    <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden">
+      {/* 1行完結の超スリムヘッダー（4タブ＋おまかせを横1列に集約） */}
+      <div className="flex shrink-0 items-center justify-between gap-1">
         <div className="flex items-center gap-0.5 rounded-lg border border-slate-800 bg-slate-900 p-0.5">
           {[
             { id: 'LIST' as const, label: '能力一覧' },
             { id: 'LINEUP' as const, label: 'スタメン' },
             { id: 'PITCHING' as const, label: '投手起用' },
+            { id: 'ROSTER_1_2' as const, label: '1・2軍' },
           ].map((t) => (
             <button
               key={t.id}
@@ -611,8 +751,10 @@ export function RosterPage() {
                 setLineupSelB(null);
                 setPitchSelA(null);
                 setPitchSelB(null);
+                setRosterSelIchiId(null);
+                setRosterSelNiId(null);
               }}
-              className={`h-7 rounded-md px-2.5 text-[11px] font-black transition sm:px-3 sm:text-xs ${
+              className={`h-7 rounded-md px-2 text-[11px] font-black transition sm:px-3 sm:text-xs ${
                 tab === t.id
                   ? 'bg-emerald-500 text-slate-950'
                   : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -623,7 +765,7 @@ export function RosterPage() {
           ))}
         </div>
 
-        <div className="flex items-center gap-1.5 text-[10px] font-bold tabular-nums">
+        <div className="flex shrink-0 items-center gap-1.5 text-[10px] font-bold tabular-nums">
           <span className="hidden rounded bg-slate-900 px-2 py-1 text-slate-200 ring-1 ring-slate-800 sm:inline">
             1軍 <strong className="text-sky-300">{ichiGunCount}</strong>/31・計
             {allTeamPlayers.length}
@@ -640,9 +782,11 @@ export function RosterPage() {
               setLineupSelB(null);
               setPitchSelA(null);
               setPitchSelB(null);
+              setRosterSelIchiId(null);
+              setRosterSelNiId(null);
               showToast('ベストオーダー・ローテを自動編成しました');
             }}
-            className="inline-flex h-8 items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25"
+            className="inline-flex h-7 items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2 text-[11px] font-bold text-emerald-200 hover:bg-emerald-500/25 sm:h-8"
           >
             <Sparkles className="h-3 w-3" />
             おまかせ
@@ -651,18 +795,18 @@ export function RosterPage() {
       </div>
 
       {/* ========================================================================
-          タブ1: パワプロ式「能力一覧・練習」
+          タブ1: パワプロ式「能力一覧・練習」（画面全体スクロール無し・表内のみスクロール）
          ======================================================================== */}
       {tab === 'LIST' && (
-        <div className="space-y-2">
+        <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden">
           {activePlayer && (
-            <section className="rounded-xl border-2 border-sky-500/50 bg-slate-900/95 p-2.5 shadow-lg">
-              <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800 pb-2">
+            <section className="shrink-0 rounded-xl border-2 border-sky-500/50 bg-slate-900/95 p-2 shadow-lg">
+              <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800 pb-1.5">
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <PlayerNamePlate
                     player={activePlayer}
                     label={activePlayer.name}
-                    className="rounded-md px-2 py-0.5 text-sm"
+                    className="rounded-md px-2 py-0.5 text-xs sm:text-sm"
                     leading={
                       <span className="rounded bg-slate-950/55 px-1 text-[10px] font-black text-white">
                         {isOutfieldPosition(activePlayer.primaryPosition)
@@ -671,7 +815,7 @@ export function RosterPage() {
                       </span>
                     }
                   />
-                  <ConditionFaceIcon condition={activePlayer.condition} size={19} />
+                  <ConditionFaceIcon condition={activePlayer.condition} size={18} />
                   <span className="text-[11px] font-bold text-slate-300 tabular-nums">
                     {activePlayer.rosterStatus === 'ICHI_GUN' ? '1軍' : '2軍'}・{activePlayer.age}歳・
                     {activePlayer.throwHand === 'R' ? '右' : '左'}
@@ -685,125 +829,19 @@ export function RosterPage() {
                   )}
                 </div>
 
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <select
-                    aria-label="選択中選手の個人練習"
-                    value={activePlayer.trainingFocus}
-                    onChange={(e) =>
-                      setPlayerTrainingFocus(activePlayer.id, e.target.value as TrainingFocus)
-                    }
-                    className="h-8 rounded-lg border border-fuchsia-400/50 bg-fuchsia-950/50 px-2 text-[11px] font-bold text-fuchsia-200"
-                  >
-                    {(activePlayer.primaryPosition === 'P' ? PITCHER_FOCUSES : BATTER_FOCUSES).map(
-                      (f) => (
-                        <option key={f} value={f} className="bg-slate-900 text-white">
-                          練習: {TRAINING_FOCUS_LABELS[f]}
-                        </option>
-                      ),
-                    )}
-                  </select>
-
-                  {/* 野手：守備適性・コンバート対象選択＆コンバート実行 */}
-                  {activePlayer.primaryPosition !== 'P' &&
-                    activePlayer.trainingFocus === 'SUB_POSITION' && (
-                      <>
-                        <select
-                          aria-label="対象ポジション"
-                          value={activePlayer.trainingTargetPosition ?? 'OF'}
-                          onChange={(e) =>
-                            setPlayerTrainingFocus(activePlayer.id, 'SUB_POSITION', {
-                              position: e.target.value as TrainingTargetPosition,
-                            })
-                          }
-                          className="h-8 rounded-lg border border-amber-400/50 bg-slate-950 px-1.5 text-[11px] font-bold text-amber-200"
-                        >
-                          {ALL_TRAINING_POSITIONS.map((pos) => {
-                            const fit =
-                              pos.id === 'OF'
-                                ? getEffectivePositionFit(activePlayer, 'CF')
-                                : getEffectivePositionFit(activePlayer, pos.id);
-                            return (
-                              <option key={pos.id} value={pos.id} className="bg-slate-900">
-                                {pos.label}({fit > 0 ? fit : '未'})
-                              </option>
-                            );
-                          })}
-                        </select>
-                        {(() => {
-                          const targetPos = activePlayer.trainingTargetPosition ?? 'OF';
-                          const fit =
-                            targetPos === 'OF'
-                              ? getEffectivePositionFit(activePlayer, 'CF')
-                              : getEffectivePositionFit(activePlayer, targetPos);
-                          const alreadyMain =
-                            targetPos === 'OF'
-                              ? isOutfieldPosition(activePlayer.primaryPosition)
-                              : activePlayer.primaryPosition === targetPos;
-                          return (
-                            <button
-                              type="button"
-                              disabled={fit < 65 || alreadyMain}
-                              onClick={async () => {
-                                const res = await convertPlayerPosition(activePlayer.id, targetPos);
-                                showToast(
-                                  res.ok
-                                    ? `${activePlayer.name}をコンバートしました！`
-                                    : (res.reason ?? 'コンバートできません'),
-                                );
-                              }}
-                              title={
-                                alreadyMain
-                                  ? '既にメイン守備位置です'
-                                  : fit < 65
-                                    ? '適性65以上でコンバート可'
-                                    : 'メインポジションへコンバート'
-                              }
-                              className="h-8 rounded-lg bg-amber-500 px-2 text-[11px] font-black text-slate-950 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500"
-                            >
-                              コンバート
-                            </button>
-                          );
-                        })()}
-                      </>
-                    )}
-
-                  {/* 投手：指定変化球の習得・強化対象選択 */}
-                  {activePlayer.primaryPosition === 'P' &&
-                    activePlayer.pitcher &&
-                    activePlayer.trainingFocus === 'PITCH_LEARN' && (
-                      <select
-                        aria-label="習得・強化する変化球"
-                        value={activePlayer.trainingTargetPitch ?? 'FORK'}
-                        onChange={(e) =>
-                          setPlayerTrainingFocus(activePlayer.id, 'PITCH_LEARN', {
-                            pitch: e.target.value as PitchCategory,
-                          })
-                        }
-                        className="h-8 rounded-lg border border-sky-400/50 bg-slate-950 px-1.5 text-[11px] font-bold text-sky-200"
-                      >
-                        {ALL_PITCH_CATEGORIES.map((cat) => {
-                          const owned = activePlayer.pitcher!.pitches.find((pt) => pt.type === cat);
-                          return (
-                            <option key={cat} value={cat} className="bg-slate-900">
-                              {PITCH_LABELS[cat]}({owned ? `Lv${owned.level}` : '新規'})
-                            </option>
-                          );
-                        })}
-                      </select>
-                    )}
-
+                <div className="flex flex-wrap items-center gap-1">
                   <button
                     type="button"
-                    onClick={() => togglePlayerRosterStatus(activePlayer.id)}
-                    className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2 text-[11px] font-bold text-white hover:border-emerald-400"
+                    onClick={() => setQuickTrainPlayerId(activePlayer.id)}
+                    className="inline-flex h-7 items-center gap-1 rounded-lg border border-fuchsia-400/50 bg-fuchsia-950/60 px-2 text-[11px] font-bold text-fuchsia-200 hover:bg-fuchsia-900/60"
                   >
-                    <ArrowDownUp className="h-3 w-3 text-emerald-400" />
-                    {activePlayer.rosterStatus === 'ICHI_GUN' ? '2軍へ' : '1軍へ'}
+                    <span>練習: {getPlayerShortTrainingBadge(activePlayer)}</span>
+                    <ChevronDown className="h-3 w-3 opacity-80" />
                   </button>
                   <button
                     type="button"
                     onClick={() => openPlayerModal(activePlayer.id)}
-                    className="inline-flex h-8 items-center gap-1 rounded-lg bg-sky-500 px-2.5 text-[11px] font-black text-slate-950 hover:bg-sky-400"
+                    className="inline-flex h-7 items-center gap-1 rounded-lg bg-sky-500 px-2.5 text-[11px] font-black text-slate-950 hover:bg-sky-400"
                   >
                     <Eye className="h-3.5 w-3.5" />
                     詳細
@@ -811,7 +849,7 @@ export function RosterPage() {
                 </div>
               </div>
 
-              <div className="mt-2">
+              <div className="mt-1.5">
                 {activePlayer.primaryPosition === 'P' && activePlayer.pitcher ? (
                   (() => {
                     const dirs = getDirectionalPitchLevels(
@@ -821,17 +859,17 @@ export function RosterPage() {
                     const fmtDir = (arr: number[]) => (arr.length > 0 ? arr.join(' ') : '-');
                     return (
                       <div className="grid grid-cols-4 gap-1 text-center sm:grid-cols-8">
-                        <div className="rounded bg-slate-950/80 px-1 py-1">
+                        <div className="rounded bg-slate-950/80 px-1 py-0.5">
                           <div className="text-[9px] text-slate-400">球速</div>
-                          <div className="text-sm font-black tabular-nums text-white">
+                          <div className="text-xs font-black tabular-nums text-white sm:text-sm">
                             {activePlayer.pitcher.velocity}
                           </div>
                         </div>
-                        <div className="rounded bg-slate-950/80 px-1 py-1">
+                        <div className="rounded bg-slate-950/80 px-1 py-0.5">
                           <div className="text-[9px] text-slate-400">コン</div>
                           <PowerproRankValue value={activePlayer.pitcher.control} compact />
                         </div>
-                        <div className="rounded bg-slate-950/80 px-1 py-1">
+                        <div className="rounded bg-slate-950/80 px-1 py-0.5">
                           <div className="text-[9px] text-slate-400">スタ</div>
                           <PowerproRankValue value={activePlayer.pitcher.stamina} compact />
                         </div>
@@ -842,7 +880,7 @@ export function RosterPage() {
                           ['↘', dirs.downRight],
                           ['→', dirs.right],
                         ].map(([arrow, arr]) => (
-                          <div key={arrow as string} className="rounded bg-slate-950/80 px-1 py-1">
+                          <div key={arrow as string} className="rounded bg-slate-950/80 px-1 py-0.5">
                             <div className="text-[9px] text-sky-400">{arrow as string}</div>
                             <div className="text-xs font-black tabular-nums text-sky-200">
                               {fmtDir(arr as number[])}
@@ -855,7 +893,7 @@ export function RosterPage() {
                 ) : (
                   <div className="flex items-center gap-2">
                     <div className="grid flex-1 grid-cols-7 gap-1 text-center">
-                      <div className="rounded bg-slate-950/80 px-0.5 py-1">
+                      <div className="rounded bg-slate-950/80 px-0.5 py-0.5">
                         <div className="text-[9px] text-slate-400">弾道</div>
                         <div className="flex justify-center">
                           <TrajectoryArrow level={activePlayer.batter.trajectory} />
@@ -869,7 +907,7 @@ export function RosterPage() {
                         { label: '守備', val: activePlayer.batter.fielding },
                         { label: '捕球', val: activePlayer.batter.catching },
                       ].map((s) => (
-                        <div key={s.label} className="rounded bg-slate-950/80 px-0.5 py-1">
+                        <div key={s.label} className="rounded bg-slate-950/80 px-0.5 py-0.5">
                           <div className="text-[9px] text-slate-400">{s.label}</div>
                           <PowerproRankValue value={s.val} compact />
                         </div>
@@ -884,8 +922,8 @@ export function RosterPage() {
             </section>
           )}
 
-          {/* 区分タブ ＋ 1/2軍 ＋ ソート */}
-          <div className="flex flex-wrap items-center justify-between gap-1.5">
+          {/* 区分タブ ＋ 1/2軍 ＋ ソート ＋ 一括練習 */}
+          <div className="flex shrink-0 flex-wrap items-center justify-between gap-1">
             <div className="flex flex-wrap gap-1">
               {[
                 { id: 'P' as const, label: '投手', activeCls: 'bg-rose-600 text-white' },
@@ -898,7 +936,7 @@ export function RosterPage() {
                   key={c.id}
                   type="button"
                   onClick={() => handleSwitchCategory(c.id)}
-                  className={`min-h-[32px] rounded-t-lg px-2.5 py-1 text-xs font-black transition ${
+                  className={`min-h-[28px] rounded-t-lg px-2.5 py-0.5 text-xs font-black transition ${
                     category === c.id
                       ? c.activeCls
                       : 'bg-slate-900 text-slate-400 ring-1 ring-slate-800 hover:text-white'
@@ -909,7 +947,7 @@ export function RosterPage() {
               ))}
             </div>
 
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1">
               <div className="flex rounded-lg bg-slate-900 p-0.5 ring-1 ring-slate-800">
                 {(
                   [
@@ -931,7 +969,7 @@ export function RosterPage() {
                 ))}
               </div>
 
-              <div className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 px-2 py-1">
+              <div className="inline-flex items-center gap-1 rounded-lg border border-slate-800 bg-slate-900 px-1.5 py-0.5">
                 <ArrowUpDown className="h-3 w-3 text-slate-400" />
                 <select
                   aria-label="並び替え"
@@ -994,9 +1032,9 @@ export function RosterPage() {
             </div>
           </div>
 
-          {/* スクロールコンテナ内に sticky ヘッダーを内包することでスクロールバー有無によるズレを完全防止 */}
-          <section className="overflow-hidden rounded-xl border-2 border-slate-700/90 bg-slate-900/90 shadow-lg">
-            <div className="max-h-[calc(100dvh-295px)] min-h-[260px] divide-y divide-slate-800/70 overflow-y-auto">
+          {/* 残りビューポート高さを100%専有する単一スクロール表（二重スクロール完全排除） */}
+          <section className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border-2 border-slate-700/90 bg-slate-900/90 shadow-lg">
+            <div className="min-h-0 flex-1 divide-y divide-slate-800/70 overflow-y-auto overscroll-contain">
               {/* 固定ヘッダー行（データ行と完全同一のグリッド＆コンテナ幅） */}
               {isPitcherList ? (
                 <div
@@ -1195,7 +1233,7 @@ export function RosterPage() {
           タブ2: スタメン（横並び2カード能力比較 ＋ 2ステップ入れ替え決定）
          ======================================================================== */}
       {tab === 'LINEUP' && (
-        <div className="space-y-1.5">
+        <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto overscroll-contain pb-2">
           {/* 上部：横並び2カード能力比較（省スペース版） */}
           <div className="grid grid-cols-2 gap-1.5">
             <BatterCompareCard
@@ -1408,7 +1446,7 @@ export function RosterPage() {
           タブ3: 投手起用（横並び2カード比較 ＋ 極スリム決定バー ＋ 全役割2列配置）
          ======================================================================== */}
       {tab === 'PITCHING' && (
-        <div className="space-y-1.5">
+        <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto overscroll-contain pb-2">
           <div className="grid grid-cols-2 gap-1.5">
             <PitcherCompareCard
               player={pitcherPlayerA}
@@ -1582,36 +1620,507 @@ export function RosterPage() {
       )}
 
       {/* ========================================================================
-          モーダル1: 一覧の練習欄タップで開くクイック練習設定ポップアップ
+          タブ4: パワプロ風「1・2軍登録」（左＝1軍 / 右＝2軍 並置・能力比較・直接入替）
+         ======================================================================== */}
+      {tab === 'ROSTER_1_2' && (
+        <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden">
+          {/* 上部：横並び2カード能力比較（左＝選択中1軍 / 右＝選択中2軍、完全固定高さ） */}
+          <div className="grid shrink-0 grid-cols-2 gap-1.5">
+            {gunTabKind === 'P' ? (
+              <>
+                <PitcherCompareCard
+                  player={rosterIchiPlayer}
+                  slotLabel="1軍"
+                  accent="amber"
+                  emptyHint="左の1軍投手をタップ"
+                  onOpenDetail={openPlayerModal}
+                />
+                <PitcherCompareCard
+                  player={rosterNiPlayer}
+                  slotLabel="2軍"
+                  accent="sky"
+                  emptyHint="右の2軍投手をタップ"
+                  onOpenDetail={openPlayerModal}
+                />
+              </>
+            ) : (
+              <>
+                <BatterCompareCard
+                  player={rosterIchiPlayer}
+                  slotLabel="1軍"
+                  accent="amber"
+                  emptyHint="左の1軍野手をタップ"
+                  onOpenDetail={openPlayerModal}
+                />
+                <BatterCompareCard
+                  player={rosterNiPlayer}
+                  slotLabel="2軍"
+                  accent="sky"
+                  emptyHint="右の2軍野手をタップ"
+                  onOpenDetail={openPlayerModal}
+                />
+              </>
+            )}
+          </div>
+
+          {/* 中段：1行コンパクト操作バー（投/野切替 ＋ 1軍枠数 ＋ 入替/昇格/降格） */}
+          <div className="flex shrink-0 items-center justify-between gap-1 rounded-lg border border-slate-800 bg-slate-900/90 px-2 py-1">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <div className="flex shrink-0 rounded bg-slate-950 p-0.5 ring-1 ring-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGunTabKind('P');
+                    setRosterSelIchiId(null);
+                    setRosterSelNiId(null);
+                  }}
+                  className={`rounded px-2 py-0.5 text-[10px] font-black transition ${
+                    gunTabKind === 'P' ? 'bg-rose-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  投手({ichiGunPitchersAll.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setGunTabKind('B');
+                    setRosterSelIchiId(null);
+                    setRosterSelNiId(null);
+                  }}
+                  className={`rounded px-2 py-0.5 text-[10px] font-black transition ${
+                    gunTabKind === 'B' ? 'bg-blue-600 text-white' : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  野手({ichiGunBattersOrdered.length})
+                </button>
+              </div>
+              <span className="truncate text-[10px] font-bold tabular-nums text-slate-300">
+                1軍 <strong className="text-sky-300">{ichiGunCount}</strong>/31
+                {openIchiGunSlots > 0 && (
+                  <span className="ml-1 text-emerald-300">(空{openIchiGunSlots})</span>
+                )}
+              </span>
+            </div>
+
+            <div className="flex shrink-0 items-center gap-1">
+              {(rosterIchiPlayer || rosterNiPlayer) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRosterSelIchiId(null);
+                    setRosterSelNiId(null);
+                  }}
+                  className="inline-flex h-7 items-center gap-0.5 rounded-md border border-slate-700 bg-slate-800 px-1.5 text-[10px] font-bold text-slate-300 hover:text-white"
+                >
+                  <X className="h-3 w-3" />
+                  解除
+                </button>
+              )}
+
+              {rosterIchiPlayer && rosterNiPlayer ? (
+                <button
+                  type="button"
+                  disabled={rosterNiPlayer.injuryDays > 0}
+                  onClick={handleSwapIchiNi}
+                  className="inline-flex h-7 items-center gap-1 rounded-md bg-emerald-500 px-2 text-[11px] font-black text-slate-950 shadow transition hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
+                >
+                  <ArrowLeftRight className="h-3 w-3" />
+                  {rosterNiPlayer.injuryDays > 0 ? '負傷中' : '1・2軍入替'}
+                </button>
+              ) : rosterIchiPlayer ? (
+                <button
+                  type="button"
+                  onClick={handleDemoteSelected}
+                  className="inline-flex h-7 items-center gap-1 rounded-md bg-amber-500 px-2 text-[11px] font-black text-slate-950 shadow transition hover:bg-amber-400"
+                >
+                  <ArrowDown className="h-3 w-3" />
+                  2軍へ降格
+                </button>
+              ) : rosterNiPlayer ? (
+                <button
+                  type="button"
+                  disabled={openIchiGunSlots <= 0 || rosterNiPlayer.injuryDays > 0}
+                  onClick={handlePromoteSelected}
+                  className="inline-flex h-7 items-center gap-1 rounded-md bg-sky-500 px-2 text-[11px] font-black text-slate-950 shadow transition hover:bg-sky-400 disabled:bg-slate-800 disabled:text-slate-500"
+                >
+                  <ArrowUp className="h-3 w-3" />
+                  {rosterNiPlayer.injuryDays > 0
+                    ? '負傷中'
+                    : openIchiGunSlots <= 0
+                      ? '満員(左も選択)'
+                      : '1軍へ昇格'}
+                </button>
+              ) : (
+                <span className="text-[10px] text-slate-500">左右タップで比較・入替</span>
+              )}
+            </div>
+          </div>
+
+          {/* 下部：パワプロ式 左右2ペイン並置（左＝1軍 / 右＝2軍、各自ペイン内スクロール） */}
+          <div className="grid min-h-0 flex-1 grid-cols-2 gap-1.5 overflow-hidden">
+            {/* 左ペイン：1軍 */}
+            <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border-2 border-blue-500/50 bg-slate-900/95">
+              <div className="flex shrink-0 items-center justify-between bg-blue-600/45 px-2 py-1 text-[11px] font-black text-blue-50">
+                <span>1軍 {gunTabKind === 'P' ? '投手' : '野手'}</span>
+                <span className="tabular-nums text-[10px] text-blue-200">
+                  {gunTabKind === 'P' ? ichiGunPitchersAll.length : ichiGunBattersOrdered.length}名
+                  {openIchiGunSlots > 0 ? ` / 空${openIchiGunSlots}` : ''}
+                </span>
+              </div>
+
+              <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto overscroll-contain p-1.5">
+                {gunTabKind === 'P' ? (
+                  <>
+                    {[
+                      {
+                        label: '先発',
+                        bandCls: 'bg-rose-600/35 text-rose-100 border-rose-500/40',
+                        players: ichiStarterPitchers,
+                      },
+                      {
+                        label: '中継ぎ',
+                        bandCls: 'bg-fuchsia-600/30 text-fuchsia-100 border-fuchsia-500/40',
+                        players: ichiRelieverPitchers,
+                      },
+                      {
+                        label: '抑え',
+                        bandCls: 'bg-amber-600/35 text-amber-100 border-amber-500/40',
+                        players: ichiCloserPitcher ? [ichiCloserPitcher] : [],
+                      },
+                    ].map((group) => (
+                      <div key={group.label} className="space-y-0.5">
+                        <div
+                          className={`flex items-center justify-between rounded border px-1.5 py-0.5 text-[10px] font-black ${group.bandCls}`}
+                        >
+                          <span>{group.label}</span>
+                          <span className="tabular-nums opacity-85">{group.players.length}</span>
+                        </div>
+                        {group.players.length === 0 ? (
+                          <div className="rounded border border-dashed border-slate-700/80 py-1 text-center text-[10px] font-bold text-slate-500">
+                            あき
+                          </div>
+                        ) : (
+                          group.players.map((p) => {
+                            const isSel = rosterIchiPlayer?.id === p.id;
+                            const shortName = getShortPlayerName(p.name, p.isForeign);
+                            return (
+                              <button
+                                key={p.id}
+                                type="button"
+                                onClick={() =>
+                                  setRosterSelIchiId((prev) => (prev === p.id ? null : p.id))
+                                }
+                                className={`grid w-full grid-cols-[16px_minmax(0,1fr)_16px] items-center gap-1 rounded-md border px-1 py-0.5 text-left transition ${
+                                  isSel
+                                    ? 'border-amber-400 bg-amber-500/20 ring-1 ring-amber-400'
+                                    : 'border-slate-800 bg-slate-950/75 hover:border-slate-700'
+                                }`}
+                              >
+                                <span className="flex justify-center">
+                                  <PowerproRankLetter value={calcPlayerOverall(p)} />
+                                </span>
+                                <PlayerNamePlate
+                                  player={p}
+                                  label={shortName}
+                                  className="px-1 py-[1px] text-[11px]"
+                                />
+                                <span className="flex justify-center">
+                                  <ConditionFaceIcon condition={p.condition} size={14} />
+                                </span>
+                              </button>
+                            );
+                          })
+                        )}
+                      </div>
+                    ))}
+                  </>
+                ) : (
+                  <div className="space-y-0.5">
+                    {ichiGunBattersOrdered.map((p) => {
+                      const isSel = rosterIchiPlayer?.id === p.id;
+                      const shortName = getShortPlayerName(p.name, p.isForeign);
+                      const st = getPositionPlateStyle(p.primaryPosition);
+                      const isStarter = starterIdSet.has(p.id);
+                      return (
+                        <button
+                          key={p.id}
+                          type="button"
+                          onClick={() =>
+                            setRosterSelIchiId((prev) => (prev === p.id ? null : p.id))
+                          }
+                          className={`grid w-full grid-cols-[16px_minmax(0,1fr)_18px] items-center gap-1 rounded-md border px-1 py-0.5 text-left transition ${
+                            isSel
+                              ? 'border-amber-400 bg-amber-500/20 ring-1 ring-amber-400'
+                              : 'border-slate-800 bg-slate-950/75 hover:border-slate-700'
+                          }`}
+                        >
+                          <span className="flex justify-center">
+                            <PowerproRankLetter value={calcPlayerOverall(p)} />
+                          </span>
+                          <PlayerNamePlate
+                            player={p}
+                            label={shortName}
+                            className="px-1 py-[1px] text-[11px]"
+                            trailing={
+                              <span className="flex shrink-0 items-center gap-0.5">
+                                {isStarter && (
+                                  <span className="rounded bg-blue-500/80 px-0.5 text-[8px] font-black text-white">
+                                    ス
+                                  </span>
+                                )}
+                                <ConditionFaceIcon condition={p.condition} size={13} />
+                              </span>
+                            }
+                          />
+                          <span
+                            className={`inline-flex h-[18px] w-[18px] items-center justify-center rounded text-[9px] font-black ${st.badgeBg}`}
+                          >
+                            {isOutfieldPosition(p.primaryPosition)
+                              ? '外'
+                              : POSITION_LABELS[p.primaryPosition]}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                {/* パワプロ風「あき」枠（2軍選手選択中にタップで即昇格可能） */}
+                {openIchiGunSlots > 0 && (
+                  <div className="space-y-0.5 pt-1">
+                    {Array.from({ length: Math.min(openIchiGunSlots, 3) }).map((_, i) => (
+                      <button
+                        key={i}
+                        type="button"
+                        disabled={!rosterNiPlayer || rosterNiPlayer.injuryDays > 0}
+                        onClick={handlePromoteSelected}
+                        className="w-full rounded-md border border-dashed border-emerald-500/45 bg-emerald-500/5 py-1 text-center text-[10px] font-black text-emerald-300/85 transition hover:bg-emerald-500/15 disabled:border-slate-700/70 disabled:bg-transparent disabled:text-slate-500"
+                      >
+                        {rosterNiPlayer && rosterNiPlayer.injuryDays === 0
+                          ? `あき（タップで${getShortPlayerName(rosterNiPlayer.name, rosterNiPlayer.isForeign)}を登録）`
+                          : 'あき'}
+                      </button>
+                    ))}
+                    {openIchiGunSlots > 3 && (
+                      <div className="text-center text-[9px] font-bold text-slate-500">
+                        ほか 空き枠 {openIchiGunSlots - 3}
+                      </div>
+                    )}
+                  </div>
+                )}
+              </div>
+            </section>
+
+            {/* 右ペイン：2軍 */}
+            <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border-2 border-slate-700/90 bg-slate-900/95">
+              <div className="flex shrink-0 items-center justify-between bg-slate-800 px-2 py-1 text-[11px] font-black text-slate-100">
+                <span>2軍 {gunTabKind === 'P' ? '投手' : '野手'}</span>
+                <span className="tabular-nums text-[10px] text-slate-400">
+                  {gunTabKind === 'P' ? niGunPitchers.length : niGunBatters.length}名
+                </span>
+              </div>
+
+              <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto overscroll-contain p-1.5">
+                {(gunTabKind === 'P' ? niGunPitchers : niGunBatters).map((p) => {
+                  const isSel = rosterNiPlayer?.id === p.id;
+                  const shortName = getShortPlayerName(p.name, p.isForeign);
+                  const st = getPositionPlateStyle(p.primaryPosition);
+                  return (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => setRosterSelNiId((prev) => (prev === p.id ? null : p.id))}
+                      className={`grid w-full items-center gap-1 rounded-md border px-1 py-0.5 text-left transition ${
+                        gunTabKind === 'P'
+                          ? 'grid-cols-[16px_minmax(0,1fr)_16px]'
+                          : 'grid-cols-[16px_minmax(0,1fr)_18px]'
+                      } ${
+                        isSel
+                          ? 'border-sky-400 bg-sky-500/20 ring-1 ring-sky-400'
+                          : 'border-slate-800 bg-slate-950/75 hover:border-slate-700'
+                      }`}
+                    >
+                      <span className="flex justify-center">
+                        <PowerproRankLetter value={calcPlayerOverall(p)} />
+                      </span>
+                      <PlayerNamePlate
+                        player={p}
+                        label={shortName}
+                        className="px-1 py-[1px] text-[11px]"
+                        trailing={
+                          p.injuryDays > 0 ? (
+                            <span className="shrink-0 rounded bg-red-600 px-1 text-[8px] font-black text-white">
+                              傷{p.injuryDays}
+                            </span>
+                          ) : gunTabKind === 'B' ? (
+                            <ConditionFaceIcon condition={p.condition} size={13} />
+                          ) : undefined
+                        }
+                      />
+                      {gunTabKind === 'P' ? (
+                        <span className="flex justify-center">
+                          <ConditionFaceIcon condition={p.condition} size={14} />
+                        </span>
+                      ) : (
+                        <span
+                          className={`inline-flex h-[18px] w-[18px] items-center justify-center rounded text-[9px] font-black ${st.badgeBg}`}
+                        >
+                          {isOutfieldPosition(p.primaryPosition)
+                            ? '外'
+                            : POSITION_LABELS[p.primaryPosition]}
+                        </span>
+                      )}
+                    </button>
+                  );
+                })}
+                {(gunTabKind === 'P' ? niGunPitchers : niGunBatters).length === 0 && (
+                  <div className="py-6 text-center text-xs text-slate-500">2軍選手はいません</div>
+                )}
+              </div>
+            </section>
+          </div>
+        </div>
+      )}
+
+      {/* ========================================================================
+          モーダル1: 一覧の練習欄タップで開くクイック練習設定ポップアップ（選手能力を鮮明表示）
          ======================================================================== */}
       {quickTrainPlayerId && game.players[quickTrainPlayerId] && (() => {
         const qp = game.players[quickTrainPlayerId];
         const isQP = qp.primaryPosition === 'P' && Boolean(qp.pitcher);
         const focusList = isQP ? PITCHER_FOCUSES : BATTER_FOCUSES;
+        const handStr = `${qp.throwHand === 'R' ? '右' : '左'}${
+          qp.batHand === 'R' ? '右' : qp.batHand === 'L' ? '左' : '両'
+        }`;
         return (
           <div
             className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
             onClick={() => setQuickTrainPlayerId(null)}
           >
             <div
-              className="w-full max-w-md rounded-t-2xl border border-slate-700 bg-slate-900 p-4 shadow-2xl pb-safe sm:rounded-2xl"
+              className="max-h-[90dvh] w-full max-w-md overflow-y-auto rounded-t-2xl border border-slate-700 bg-slate-900 p-3.5 shadow-2xl pb-safe sm:rounded-2xl sm:p-4"
               onClick={(e) => e.stopPropagation()}
             >
-              <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
-                <div className="flex items-center gap-2">
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                   <PlayerNamePlate player={qp} label={qp.name} className="px-2 py-0.5 text-sm" />
-                  <span className="text-xs font-bold text-slate-400">個人練習設定</span>
+                  <ConditionFaceIcon condition={qp.condition} size={17} />
+                  <span className="text-[11px] font-bold text-slate-300 tabular-nums">
+                    {qp.rosterStatus === 'ICHI_GUN' ? '1軍' : '2軍'}・{qp.age}歳・{handStr}・疲{qp.fatigue}%
+                  </span>
                 </div>
                 <button
                   type="button"
                   onClick={() => setQuickTrainPlayerId(null)}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-slate-800 text-slate-300 hover:text-white"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-slate-800 text-slate-300 hover:text-white"
                 >
                   <X className="h-4 w-4" />
                 </button>
               </div>
 
-              <div className="mt-3 grid grid-cols-2 gap-2">
+              {/* 練習選択しやすいよう、対象選手の現在能力を鮮明に表示 */}
+              <div className="mt-2.5 rounded-xl border border-sky-500/45 bg-slate-950/90 p-2">
+                {isQP && qp.pitcher ? (
+                  (() => {
+                    const dirs = getDirectionalPitchLevels(qp.pitcher.pitches, qp.throwHand);
+                    const fmtDir = (arr: number[]) => (arr.length > 0 ? arr.join(' ') : '-');
+                    return (
+                      <div className="space-y-1.5">
+                        <div className="grid grid-cols-4 gap-1 text-center">
+                          <div className="rounded bg-slate-900 px-1 py-1">
+                            <div className="text-[9px] text-slate-400">球速</div>
+                            <div className="text-xs font-black tabular-nums text-white">
+                              {qp.pitcher.velocity}
+                            </div>
+                          </div>
+                          <div className="rounded bg-slate-900 px-1 py-1">
+                            <div className="text-[9px] text-slate-400">コン</div>
+                            <PowerproRankValue value={qp.pitcher.control} compact />
+                          </div>
+                          <div className="rounded bg-slate-900 px-1 py-1">
+                            <div className="text-[9px] text-slate-400">スタ</div>
+                            <PowerproRankValue value={qp.pitcher.stamina} compact />
+                          </div>
+                          <div className="rounded bg-slate-900 px-1 py-1">
+                            <div className="text-[9px] text-slate-400">総合</div>
+                            <PowerproRankValue value={calcPlayerOverall(qp)} compact />
+                          </div>
+                        </div>
+                        <div className="grid grid-cols-5 gap-1 text-center">
+                          {[
+                            ['←', dirs.left],
+                            ['↙', dirs.downLeft],
+                            ['↓', dirs.down],
+                            ['↘', dirs.downRight],
+                            ['→', dirs.right],
+                          ].map(([arrow, arr]) => (
+                            <div key={arrow as string} className="rounded bg-slate-900 px-1 py-0.5">
+                              <div className="text-[9px] text-sky-400">{arrow as string}</div>
+                              <div className="text-[11px] font-black tabular-nums text-sky-200">
+                                {fmtDir(arr as number[])}
+                              </div>
+                            </div>
+                          ))}
+                        </div>
+                        <div className="flex flex-wrap gap-1 pt-0.5">
+                          {qp.pitcher.pitches.map((pt, idx) => (
+                            <span
+                              key={`${pt.type}_${idx}`}
+                              className="rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-bold text-sky-200 tabular-nums"
+                            >
+                              {PITCH_LABELS[pt.type]} Lv.{pt.level}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    );
+                  })()
+                ) : (
+                  <div className="space-y-1.5">
+                    <div className="grid grid-cols-7 gap-1 text-center">
+                      <div className="rounded bg-slate-900 px-0.5 py-1">
+                        <div className="text-[9px] text-slate-400">弾</div>
+                        <div className="flex justify-center">
+                          <TrajectoryArrow level={qp.batter.trajectory} />
+                        </div>
+                      </div>
+                      {[
+                        { label: 'ミ', val: qp.batter.contact },
+                        { label: 'パ', val: qp.batter.power },
+                        { label: '走', val: qp.batter.speed },
+                        { label: '肩', val: qp.batter.arm },
+                        { label: '守', val: qp.batter.fielding },
+                        { label: '捕', val: qp.batter.catching },
+                      ].map((s) => (
+                        <div key={s.label} className="rounded bg-slate-900 px-0.5 py-1">
+                          <div className="text-[9px] text-slate-400">{s.label}</div>
+                          <PowerproRankValue value={s.val} compact />
+                        </div>
+                      ))}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                      <span className="text-[10px] font-bold text-slate-400">守備適性:</span>
+                      {getConsolidatedPositionFits(qp).map((fitItem) => (
+                        <span
+                          key={fitItem.key}
+                          className={`inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] font-black tabular-nums ${
+                            fitItem.isPrimary
+                              ? 'border border-amber-400/60 bg-amber-500/20 text-amber-200'
+                              : 'border border-slate-700 bg-slate-900 text-slate-200'
+                          }`}
+                        >
+                          <span>{fitItem.label}</span>
+                          <PowerproRankLetter value={fitItem.fit} />
+                          <span className="text-[9px] text-slate-400">{fitItem.fit}</span>
+                        </span>
+                      ))}
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              <div className="mt-2.5 text-[11px] font-bold text-slate-400">個人練習メニューを選択</div>
+              <div className="mt-1.5 grid grid-cols-2 gap-1.5">
                 {focusList.map((f) => {
                   const active = qp.trainingFocus === f;
                   return (

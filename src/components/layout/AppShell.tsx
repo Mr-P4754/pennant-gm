@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { NavLink, useNavigate } from 'react-router-dom';
+import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Archive,
   Calendar,
@@ -37,6 +37,9 @@ export function AppShell({ children }: { children: ReactNode }) {
   const error = useGameStore((s) => s.error);
   const toastMessage = useUIStore((s) => s.toastMessage);
   const navigate = useNavigate();
+  const location = useLocation();
+  // 編成画面ではページ全体の縦スクロールを無効化し、表／ペイン内スクロールのみにする
+  const isViewportLocked = location.pathname === '/roster';
 
   if (!game) return null;
 
@@ -51,7 +54,11 @@ export function AppShell({ children }: { children: ReactNode }) {
   };
 
   return (
-    <div className="flex min-h-[100dvh] bg-slate-950 text-slate-100">
+    <div
+      className={`flex bg-slate-950 text-slate-100 ${
+        isViewportLocked ? 'h-[100dvh] overflow-hidden' : 'min-h-[100dvh]'
+      }`}
+    >
       {/* Tablet アイコンレール (sm〜md) & Desktop サイドバー (lg〜) */}
       <aside className="hidden shrink-0 border-r border-slate-800/90 bg-slate-900/90 sm:flex sm:w-[76px] sm:flex-col lg:w-64">
         <div
@@ -123,10 +130,16 @@ export function AppShell({ children }: { children: ReactNode }) {
       </aside>
 
       {/* メインエリア */}
-      <div className="flex min-w-0 flex-1 flex-col">
+      <div
+        className={`flex min-w-0 flex-1 flex-col ${
+          isViewportLocked ? 'min-h-0 overflow-hidden' : ''
+        }`}
+      >
         {/* Mobile & Tablet トップバー */}
         <header
-          className="sticky top-0 z-30 flex items-center justify-between gap-2 border-b border-slate-800/90 px-4 py-2.5 backdrop-blur pt-safe lg:hidden"
+          className={`${
+            isViewportLocked ? 'shrink-0' : 'sticky top-0'
+          } z-30 flex items-center justify-between gap-2 border-b border-slate-800/90 px-4 py-2 backdrop-blur pt-safe lg:hidden`}
           style={{
             background: `linear-gradient(90deg, ${userTeam.primaryColor}30 0%, rgba(15,23,42,0.94) 60%)`,
           }}
@@ -161,8 +174,8 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         {/* エラー／トースト通知 */}
         {error && (
-          <div className="mx-auto mt-3 w-full max-w-7xl px-4">
-            <div className="rounded-xl border border-red-500/40 bg-red-500/15 px-4 py-2.5 text-xs font-semibold text-red-200">
+          <div className="mx-auto mt-2 w-full max-w-7xl shrink-0 px-3 sm:mt-3 sm:px-4">
+            <div className="rounded-xl border border-red-500/40 bg-red-500/15 px-4 py-2 text-xs font-semibold text-red-200">
               {error}
             </div>
           </div>
@@ -174,28 +187,56 @@ export function AppShell({ children }: { children: ReactNode }) {
         )}
 
         {/* ページコンテンツ */}
-        <main className="mx-auto w-full max-w-[1440px] flex-1 px-2.5 py-2 pb-20 sm:px-6 sm:py-5 sm:pb-8">
+        <main
+          className={
+            isViewportLocked
+              ? 'mx-auto flex min-h-0 w-full max-w-[1440px] flex-1 flex-col overflow-hidden px-2 pt-1.5 pb-1 sm:px-5 sm:py-3'
+              : 'mx-auto w-full max-w-[1440px] flex-1 px-2.5 py-2 pb-20 sm:px-6 sm:py-5 sm:pb-8'
+          }
+        >
           {children}
         </main>
+
+        {/* Mobile 下部タブバー（ビューポート固定画面時は flex 最下部として配置し二重スクロールを防止） */}
+        {isViewportLocked && (
+          <nav className="z-40 grid shrink-0 grid-cols-5 border-t border-slate-800 bg-slate-950/95 backdrop-blur pb-safe sm:hidden">
+            {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
+              <NavLink
+                key={to}
+                to={to}
+                className={({ isActive }) =>
+                  `flex min-h-[52px] flex-col items-center justify-center gap-0.5 pt-1 text-[10px] font-bold transition ${
+                    isActive ? 'text-emerald-400' : 'text-slate-400'
+                  }`
+                }
+              >
+                <Icon className="h-5 w-5" />
+                <span className="truncate">{label}</span>
+              </NavLink>
+            ))}
+          </nav>
+        )}
       </div>
 
-      {/* Mobile 下部固定タブバー (<640px) */}
-      <nav className="fixed bottom-0 left-0 right-0 z-40 grid grid-cols-5 border-t border-slate-800 bg-slate-950/95 backdrop-blur pb-safe sm:hidden">
-        {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
-          <NavLink
-            key={to}
-            to={to}
-            className={({ isActive }) =>
-              `flex min-h-[54px] flex-col items-center justify-center gap-0.5 pt-1.5 text-[10px] font-bold transition ${
-                isActive ? 'text-emerald-400' : 'text-slate-400'
-              }`
-            }
-          >
-            <Icon className="h-5 w-5" />
-            <span className="truncate">{label}</span>
-          </NavLink>
-        ))}
-      </nav>
+      {/* Mobile 下部固定タブバー (<640px・通常ページ用) */}
+      {!isViewportLocked && (
+        <nav className="fixed bottom-0 left-0 right-0 z-40 grid grid-cols-5 border-t border-slate-800 bg-slate-950/95 backdrop-blur pb-safe sm:hidden">
+          {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
+            <NavLink
+              key={to}
+              to={to}
+              className={({ isActive }) =>
+                `flex min-h-[54px] flex-col items-center justify-center gap-0.5 pt-1.5 text-[10px] font-bold transition ${
+                  isActive ? 'text-emerald-400' : 'text-slate-400'
+                }`
+              }
+            >
+              <Icon className="h-5 w-5" />
+              <span className="truncate">{label}</span>
+            </NavLink>
+          ))}
+        </nav>
+      )}
 
       {/* グローバル詳細モーダル */}
       <PlayerDetailModal />

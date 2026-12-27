@@ -7,7 +7,11 @@ import {
   parseSaveFromJson,
   saveGameToDB,
 } from '../db/database';
-import { autoManageTeamRoster } from '../engine/aiManager';
+import {
+  autoManageTeamRoster,
+  swapIchiNiGunInTeam,
+  toggleRosterStatusInTeam,
+} from '../engine/aiManager';
 import { createNewGameState } from '../engine/generator';
 import { convertMainPosition } from '../engine/growth';
 import { clamp } from '../engine/prng';
@@ -42,7 +46,14 @@ interface GameStoreState {
   proceedToNextSeason: () => Promise<void>;
 
   /** 編成・育成・経営操作 */
-  togglePlayerRosterStatus: (playerId: string) => Promise<void>;
+  togglePlayerRosterStatus: (
+    playerId: string,
+  ) => Promise<{ ok: boolean; newStatus?: 'ICHI_GUN' | 'NI_GUN'; reason?: string }>;
+  /** 1軍選手と2軍選手を直接入れ替える（31名満員時でも一発スワップ可能） */
+  swapIchiNiGunPlayers: (
+    ichiGunPlayerId: string,
+    niGunPlayerId: string,
+  ) => Promise<{ ok: boolean; reason?: string }>;
   setPlayerTrainingFocus: (
     playerId: string,
     focus: TrainingFocus,
@@ -218,34 +229,35 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   togglePlayerRosterStatus: async (playerId) => {
     const current = get().game;
-    if (!current) return;
+    if (!current) return { ok: false, reason: 'ゲームが読み込まれていません' };
     const next = structuredClone(current);
-    const player = next.players[playerId];
-    if (!player || player.teamId !== next.userTeamId) return;
-
-    if (player.rosterStatus === 'NI_GUN') {
-      if (player.injuryDays > 0) {
-        set({
-          error: `${player.name}は現在ケガ療養中（復帰まであと${player.injuryDays}日）のため1軍登録できません。`,
-        });
-        return;
-      }
-      const ichiCount = Object.values(next.players).filter(
-        (p) => p.teamId === next.userTeamId && p.rosterStatus === 'ICHI_GUN' && !p.isRetired,
-      ).length;
-      if (ichiCount >= 31) {
-        set({ error: '1軍登録枠（最大31名）がいっぱいです。先に選手を2軍へ降格させてください。' });
-        return;
-      }
-      player.rosterStatus = 'ICHI_GUN';
-    } else {
-      player.rosterStatus = 'NI_GUN';
-      const team = next.teams[next.userTeamId];
-      team.rotation = team.rotation.filter((id) => id !== playerId);
+    const res = toggleRosterStatusInTeam(next.teams[next.userTeamId], next.players, playerId);
+    if (!res.ok) {
+      set({ error: res.reason ?? '登録変更に失敗しました' });
+      return res;
     }
-
     await saveGameToDB(next);
     set({ game: next, error: null });
+    return res;
+  },
+
+  swapIchiNiGunPlayers: async (ichiGunPlayerId, niGunPlayerId) => {
+    const current = get().game;
+    if (!current) return { ok: false, reason: 'ゲームが読み込まれていません' };
+    const next = structuredClone(current);
+    const res = swapIchiNiGunInTeam(
+      next.teams[next.userTeamId],
+      next.players,
+      ichiGunPlayerId,
+      niGunPlayerId,
+    );
+    if (!res.ok) {
+      set({ error: res.reason ?? '1・2軍入替に失敗しました' });
+      return res;
+    }
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+    return res;
   },
 
   setPlayerTrainingFocus: async (playerId, focus, target) => {
