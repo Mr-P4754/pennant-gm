@@ -139,6 +139,65 @@ function matchesCategory(pos: Position, cat: CategoryTab): boolean {
   return pos === 'LF' || pos === 'CF' || pos === 'RF';
 }
 
+/** 能力一覧・練習選択モーダル共通：見やすい3段構成の投手能力表示（4列基本＋5方向変化量＋持ち球チップ） */
+function PitcherAbilitySummary({ player, tileBg = 'bg-slate-950/80' }: { player: Player; tileBg?: string }) {
+  if (!player.pitcher) return null;
+  const dirs = getDirectionalPitchLevels(player.pitcher.pitches, player.throwHand);
+  const fmtDir = (arr: number[]) => (arr.length > 0 ? arr.join(' ') : '-');
+  return (
+    <div className="space-y-1">
+      <div className="grid grid-cols-4 gap-1 text-center">
+        <div className={`rounded ${tileBg} px-1 py-0.5`}>
+          <div className="text-[9px] text-slate-400">球速</div>
+          <div className="text-xs font-black tabular-nums text-white sm:text-sm">
+            {player.pitcher.velocity}
+          </div>
+        </div>
+        <div className={`rounded ${tileBg} px-1 py-0.5`}>
+          <div className="text-[9px] text-slate-400">コン</div>
+          <PowerproRankValue value={player.pitcher.control} compact />
+        </div>
+        <div className={`rounded ${tileBg} px-1 py-0.5`}>
+          <div className="text-[9px] text-slate-400">スタ</div>
+          <PowerproRankValue value={player.pitcher.stamina} compact />
+        </div>
+        <div className={`rounded ${tileBg} px-1 py-0.5`}>
+          <div className="text-[9px] text-slate-400">総合</div>
+          <PowerproRankValue value={calcPlayerOverall(player)} compact />
+        </div>
+      </div>
+
+      <div className="grid grid-cols-5 gap-1 text-center">
+        {[
+          ['←', dirs.left],
+          ['↙', dirs.downLeft],
+          ['↓', dirs.down],
+          ['↘', dirs.downRight],
+          ['→', dirs.right],
+        ].map(([arrow, arr]) => (
+          <div key={arrow as string} className={`rounded ${tileBg} px-1 py-0.5`}>
+            <div className="text-[9px] text-sky-400">{arrow as string}</div>
+            <div className="text-[11px] font-black tabular-nums text-sky-200">
+              {fmtDir(arr as number[])}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="flex flex-wrap gap-1 pt-0.5">
+        {player.pitcher.pitches.map((pt, idx) => (
+          <span
+            key={`${pt.type}_${idx}`}
+            className="rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-bold text-sky-200 tabular-nums"
+          >
+            {PITCH_LABELS[pt.type]} Lv.{pt.level}
+          </span>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** スタメン画面用：横並び2カード比較の正方形寄りコンパクト野手カード */
 function BatterCompareCard({
   player,
@@ -851,45 +910,7 @@ export function RosterPage() {
 
               <div className="mt-1.5">
                 {activePlayer.primaryPosition === 'P' && activePlayer.pitcher ? (
-                  (() => {
-                    const dirs = getDirectionalPitchLevels(
-                      activePlayer.pitcher.pitches,
-                      activePlayer.throwHand,
-                    );
-                    const fmtDir = (arr: number[]) => (arr.length > 0 ? arr.join(' ') : '-');
-                    return (
-                      <div className="grid grid-cols-4 gap-1 text-center sm:grid-cols-8">
-                        <div className="rounded bg-slate-950/80 px-1 py-0.5">
-                          <div className="text-[9px] text-slate-400">球速</div>
-                          <div className="text-xs font-black tabular-nums text-white sm:text-sm">
-                            {activePlayer.pitcher.velocity}
-                          </div>
-                        </div>
-                        <div className="rounded bg-slate-950/80 px-1 py-0.5">
-                          <div className="text-[9px] text-slate-400">コン</div>
-                          <PowerproRankValue value={activePlayer.pitcher.control} compact />
-                        </div>
-                        <div className="rounded bg-slate-950/80 px-1 py-0.5">
-                          <div className="text-[9px] text-slate-400">スタ</div>
-                          <PowerproRankValue value={activePlayer.pitcher.stamina} compact />
-                        </div>
-                        {[
-                          ['←', dirs.left],
-                          ['↙', dirs.downLeft],
-                          ['↓', dirs.down],
-                          ['↘', dirs.downRight],
-                          ['→', dirs.right],
-                        ].map(([arrow, arr]) => (
-                          <div key={arrow as string} className="rounded bg-slate-950/80 px-1 py-0.5">
-                            <div className="text-[9px] text-sky-400">{arrow as string}</div>
-                            <div className="text-xs font-black tabular-nums text-sky-200">
-                              {fmtDir(arr as number[])}
-                            </div>
-                          </div>
-                        ))}
-                      </div>
-                    );
-                  })()
+                  <PitcherAbilitySummary player={activePlayer} tileBg="bg-slate-950/80" />
                 ) : (
                   <div className="flex items-center gap-2">
                     <div className="grid flex-1 grid-cols-7 gap-1 text-center">
@@ -2021,60 +2042,7 @@ export function RosterPage() {
               {/* 練習選択しやすいよう、対象選手の現在能力を鮮明に表示 */}
               <div className="mt-2.5 rounded-xl border border-sky-500/45 bg-slate-950/90 p-2">
                 {isQP && qp.pitcher ? (
-                  (() => {
-                    const dirs = getDirectionalPitchLevels(qp.pitcher.pitches, qp.throwHand);
-                    const fmtDir = (arr: number[]) => (arr.length > 0 ? arr.join(' ') : '-');
-                    return (
-                      <div className="space-y-1.5">
-                        <div className="grid grid-cols-4 gap-1 text-center">
-                          <div className="rounded bg-slate-900 px-1 py-1">
-                            <div className="text-[9px] text-slate-400">球速</div>
-                            <div className="text-xs font-black tabular-nums text-white">
-                              {qp.pitcher.velocity}
-                            </div>
-                          </div>
-                          <div className="rounded bg-slate-900 px-1 py-1">
-                            <div className="text-[9px] text-slate-400">コン</div>
-                            <PowerproRankValue value={qp.pitcher.control} compact />
-                          </div>
-                          <div className="rounded bg-slate-900 px-1 py-1">
-                            <div className="text-[9px] text-slate-400">スタ</div>
-                            <PowerproRankValue value={qp.pitcher.stamina} compact />
-                          </div>
-                          <div className="rounded bg-slate-900 px-1 py-1">
-                            <div className="text-[9px] text-slate-400">総合</div>
-                            <PowerproRankValue value={calcPlayerOverall(qp)} compact />
-                          </div>
-                        </div>
-                        <div className="grid grid-cols-5 gap-1 text-center">
-                          {[
-                            ['←', dirs.left],
-                            ['↙', dirs.downLeft],
-                            ['↓', dirs.down],
-                            ['↘', dirs.downRight],
-                            ['→', dirs.right],
-                          ].map(([arrow, arr]) => (
-                            <div key={arrow as string} className="rounded bg-slate-900 px-1 py-0.5">
-                              <div className="text-[9px] text-sky-400">{arrow as string}</div>
-                              <div className="text-[11px] font-black tabular-nums text-sky-200">
-                                {fmtDir(arr as number[])}
-                              </div>
-                            </div>
-                          ))}
-                        </div>
-                        <div className="flex flex-wrap gap-1 pt-0.5">
-                          {qp.pitcher.pitches.map((pt, idx) => (
-                            <span
-                              key={`${pt.type}_${idx}`}
-                              className="rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-bold text-sky-200 tabular-nums"
-                            >
-                              {PITCH_LABELS[pt.type]} Lv.{pt.level}
-                            </span>
-                          ))}
-                        </div>
-                      </div>
-                    );
-                  })()
+                  <PitcherAbilitySummary player={qp} tileBg="bg-slate-900" />
                 ) : (
                   <div className="space-y-1.5">
                     <div className="grid grid-cols-7 gap-1 text-center">

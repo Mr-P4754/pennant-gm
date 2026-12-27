@@ -468,7 +468,7 @@ export function PitchArsenalChart({
   }
 
   const cx = 130;
-  const cy = 72;
+  const cy = 52;
 
   const dirs: Array<{
     key: PitchDir;
@@ -478,20 +478,20 @@ export function PitchArsenalChart({
     anchor: 'start' | 'middle' | 'end';
   }> = [
     // 左右方向は本家パワプロ同様にゲージ真上へ配置して見切れ・重なりを完全防止
-    { key: 'LEFT', angleDeg: 180, labelX: 14, labelY: 54, anchor: 'start' },
-    { key: 'DOWN_LEFT', angleDeg: 135, labelX: 16, labelY: 146, anchor: 'start' },
-    { key: 'DOWN', angleDeg: 90, labelX: cx, labelY: 168, anchor: 'middle' },
-    { key: 'DOWN_RIGHT', angleDeg: 45, labelX: 244, labelY: 146, anchor: 'end' },
-    { key: 'RIGHT', angleDeg: 0, labelX: 246, labelY: 54, anchor: 'end' },
+    { key: 'LEFT', angleDeg: 180, labelX: 14, labelY: 36, anchor: 'start' },
+    { key: 'DOWN_LEFT', angleDeg: 135, labelX: 16, labelY: 120, anchor: 'start' },
+    { key: 'DOWN', angleDeg: 90, labelX: cx, labelY: 141, anchor: 'middle' },
+    { key: 'DOWN_RIGHT', angleDeg: 45, labelX: 244, labelY: 120, anchor: 'end' },
+    { key: 'RIGHT', angleDeg: 0, labelX: 246, labelY: 36, anchor: 'end' },
   ];
 
   return (
     <div className="w-full">
       <svg
-        viewBox="0 0 260 176"
+        viewBox="0 0 260 148"
         className={`mx-auto w-full select-none ${compact ? 'max-w-[195px]' : 'max-w-[250px]'}`}
       >
-        {/* ストレート */}
+        {/* ストレート（変化球の1メモリと同じ小さい正方形1つのみ） */}
         <text
           x={cx}
           y="16"
@@ -500,15 +500,15 @@ export function PitchArsenalChart({
         >
           ストレート
         </text>
-        <line
-          x1={cx}
-          y1="24"
-          x2={cx}
-          y2="52"
-          stroke="#38bdf8"
-          strokeWidth="5"
-          strokeLinecap="round"
-          opacity="0.7"
+        <rect
+          x={cx - 3.3}
+          y={cy - 20 - 3.3}
+          width="6.6"
+          height="6.6"
+          rx="1.5"
+          fill="#38bdf8"
+          stroke="#f8fafc"
+          strokeWidth="0.6"
         />
 
         {/* 5方向ゲージ */}
