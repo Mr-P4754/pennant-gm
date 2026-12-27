@@ -385,6 +385,18 @@ function generateTeamPlayers(
     const ovr = calcPlayerOverall(player);
     player.salary = calcInitialSalary(ovr, age, isForeign);
     player.specialAbilities = assignInitialSpecialAbilities(rng, player, spec.tier === 'STAR');
+    player.initialAbilities = {
+      recordedYear: 2026,
+      batter: { ...player.batter },
+      pitcher: player.pitcher
+        ? {
+            velocity: player.pitcher.velocity,
+            control: player.pitcher.control,
+            stamina: player.pitcher.stamina,
+            pitches: player.pitcher.pitches.map((pt) => ({ ...pt })),
+          }
+        : undefined,
+    };
     players.push(player);
   }
 
@@ -432,6 +444,18 @@ function generateTeamPlayers(
     const ovr = calcPlayerOverall(player);
     player.salary = calcInitialSalary(ovr, age, isForeign);
     player.specialAbilities = assignInitialSpecialAbilities(rng, player, spec.tier === 'STAR');
+    player.initialAbilities = {
+      recordedYear: 2026,
+      batter: { ...player.batter },
+      pitcher: player.pitcher
+        ? {
+            velocity: player.pitcher.velocity,
+            control: player.pitcher.control,
+            stamina: player.pitcher.stamina,
+            pitches: player.pitcher.pitches.map((pt) => ({ ...pt })),
+          }
+        : undefined,
+    };
     players.push(player);
   }
 

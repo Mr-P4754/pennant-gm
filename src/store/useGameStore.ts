@@ -48,6 +48,11 @@ interface GameStoreState {
     focus: TrainingFocus,
     target?: { position?: TrainingTargetPosition; pitch?: PitchCategory },
   ) => Promise<void>;
+  bulkSetTrainingFocus: (
+    playerIds: string[],
+    focus: TrainingFocus | 'AUTO_SMART',
+    target?: { position?: TrainingTargetPosition; pitch?: PitchCategory },
+  ) => Promise<number>;
   convertPlayerPosition: (
     playerId: string,
     target: TrainingTargetPosition,
@@ -64,6 +69,29 @@ interface GameStoreState {
   /** バックアップ JSON 入出力 */
   getBackupJson: () => string | null;
   importBackupJson: (raw: string) => Promise<void>;
+}
+
+/** 既存セーブデータに initialAbilities がない選手へ現在能力を補完する */
+function ensureInitialAbilities(state: GameState): boolean {
+  let patched = false;
+  for (const p of Object.values(state.players)) {
+    if (!p.initialAbilities) {
+      p.initialAbilities = {
+        recordedYear: state.year,
+        batter: { ...p.batter },
+        pitcher: p.pitcher
+          ? {
+              velocity: p.pitcher.velocity,
+              control: p.pitcher.control,
+              stamina: p.pitcher.stamina,
+              pitches: p.pitcher.pitches.map((pt) => ({ ...pt })),
+            }
+          : undefined,
+      };
+      patched = true;
+    }
+  }
+  return patched;
 }
 
 export const useGameStore = create<GameStoreState>((set, get) => ({
@@ -109,6 +137,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       if (!state) {
         set({ isSimulating: false, error: 'セーブデータが見つかりません' });
         return false;
+      }
+      if (ensureInitialAbilities(state)) {
+        await saveGameToDB(state);
       }
       set({ game: state, isSimulating: false });
       return true;
@@ -209,7 +240,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       player.rosterStatus = 'ICHI_GUN';
     } else {
       player.rosterStatus = 'NI_GUN';
-      // オーダーやローテから外す
       const team = next.teams[next.userTeamId];
       team.rotation = team.rotation.filter((id) => id !== playerId);
     }
@@ -236,6 +266,66 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     set({ game: next });
   },
 
+  bulkSetTrainingFocus: async (playerIds, focus, target) => {
+    const current = get().game;
+    if (!current || playerIds.length === 0) return 0;
+    const next = structuredClone(current);
+    let updated = 0;
+
+    const pitcherOnly: TrainingFocus[] = [
+      'VELOCITY',
+      'CONTROL',
+      'STAMINA',
+      'BREAKING',
+      'PITCH_LEARN',
+    ];
+    const batterOnly: TrainingFocus[] = [
+      'CONTACT',
+      'POWER',
+      'SPEED',
+      'FIELDING',
+      'SUB_POSITION',
+    ];
+
+    for (const pid of playerIds) {
+      const p = next.players[pid];
+      if (!p || p.teamId !== next.userTeamId || p.isRetired) continue;
+
+      if (focus === 'AUTO_SMART') {
+        if (p.primaryPosition === 'P' && p.pitcher) {
+          if (p.pitcher.control < 60) p.trainingFocus = 'CONTROL';
+          else if (p.pitcher.starterFit >= 70 && p.pitcher.stamina < 65) p.trainingFocus = 'STAMINA';
+          else if (p.pitcher.velocity < 147) p.trainingFocus = 'VELOCITY';
+          else p.trainingFocus = 'BREAKING';
+        } else {
+          if (p.batter.contact < 60) p.trainingFocus = 'CONTACT';
+          else if (p.batter.power >= 65 && p.batter.power < 85) p.trainingFocus = 'POWER';
+          else if (p.batter.speed >= 70 && p.batter.speed < 88) p.trainingFocus = 'SPEED';
+          else p.trainingFocus = 'FIELDING';
+        }
+      } else {
+        const isP = p.primaryPosition === 'P';
+        if (isP && batterOnly.includes(focus)) continue;
+        if (!isP && pitcherOnly.includes(focus)) continue;
+
+        p.trainingFocus = focus;
+        if (focus === 'SUB_POSITION') {
+          p.trainingTargetPosition = target?.position ?? p.trainingTargetPosition ?? 'OF';
+        }
+        if (focus === 'PITCH_LEARN') {
+          p.trainingTargetPitch = target?.pitch ?? p.trainingTargetPitch ?? 'FORK';
+        }
+      }
+      updated += 1;
+    }
+
+    if (updated > 0) {
+      await saveGameToDB(next);
+      set({ game: next });
+    }
+    return updated;
+  },
+
   convertPlayerPosition: async (playerId, target) => {
     const current = get().game;
     if (!current) return { ok: false, reason: 'ゲームが読み込まれていません' };
@@ -245,9 +335,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
       return { ok: false, reason: '自球団の選手ではありません' };
     }
     const res = convertMainPosition(player, target);
-    if (!res.ok) {
-      return res;
-    }
+    if (!res.ok) return res;
     await saveGameToDB(next);
     set({ game: next, error: null });
     return { ok: true };
@@ -279,7 +367,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const team = next.teams[next.userTeamId];
     const lineup = useDH ? team.lineupDH : team.lineupNoDH;
     if (!lineup[indexA] || !lineup[indexB]) return;
-    // DHなしの投手枠とは守備位置交換不可
     if (lineup[indexA].position === 'P' || lineup[indexB].position === 'P') return;
 
     const tmpPos = lineup[indexA].position;
@@ -298,7 +385,6 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const lineup = useDH ? team.lineupDH : team.lineupNoDH;
     if (!lineup[orderIndex]) return;
 
-    // 既に別打順に入っている場合は入れ替え
     const existingIdx = lineup.findIndex((s) => s.playerId === newPlayerId);
     if (existingIdx >= 0) {
       const prevId = lineup[orderIndex].playerId;
@@ -339,7 +425,11 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     const current = get().game;
     if (!current) return;
     const next = structuredClone(current);
-    next.teams[next.userTeamId].finance.ticketPrice = clamp(Math.round(price / 100) * 100, 2500, 6000);
+    next.teams[next.userTeamId].finance.ticketPrice = clamp(
+      Math.round(price / 100) * 100,
+      2500,
+      6000,
+    );
     await saveGameToDB(next);
     set({ game: next });
   },
@@ -361,6 +451,7 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
   importBackupJson: async (raw) => {
     const imported = parseSaveFromJson(raw);
+    ensureInitialAbilities(imported);
     await saveGameToDB(imported);
     const saves = await listSavesFromDB();
     set({ game: imported, saves, error: null });

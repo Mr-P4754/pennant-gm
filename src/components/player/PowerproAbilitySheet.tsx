@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { ArrowDownUp, Sparkles } from 'lucide-react';
+import { ArrowDownUp, ArrowRight, Sparkles } from 'lucide-react';
 import {
   getSpecialAbilityClass,
   SPECIAL_ABILITY_MAP,
@@ -64,7 +64,7 @@ const GROWTH_LABELS: Record<string, string> = {
   SUPER_LATE: '超晩成',
 };
 
-type SheetTab = 'MAIN' | 'SUB' | 'PROFILE';
+type SheetTab = 'MAIN' | 'SUB' | 'GROWTH' | 'PROFILE';
 
 interface PowerproAbilitySheetProps {
   player: Player;
@@ -132,10 +132,12 @@ export function PowerproAbilitySheet({
             ? [
                 { id: 'MAIN' as const, label: '投手能力', activeCls: 'bg-rose-600 text-white' },
                 { id: 'SUB' as const, label: '野手能力', activeCls: 'bg-sky-600 text-white' },
+                { id: 'GROWTH' as const, label: '成長表', activeCls: 'bg-violet-600 text-white' },
                 { id: 'PROFILE' as const, label: '成績・育成', activeCls: 'bg-emerald-600 text-white' },
               ]
             : [
                 { id: 'MAIN' as const, label: '野手能力', activeCls: 'bg-sky-600 text-white' },
+                { id: 'GROWTH' as const, label: '成長表', activeCls: 'bg-violet-600 text-white' },
                 { id: 'PROFILE' as const, label: '成績・育成', activeCls: 'bg-emerald-600 text-white' },
               ]
           ).map((t) => (
@@ -413,6 +415,189 @@ export function PowerproAbilitySheet({
             </div>
           </div>
         )}
+
+        {/* ================= 成長表タブ（パワプロ式：開始時 ➔ 現在の比較） ================= */}
+        {tab === 'GROWTH' && (() => {
+          const init = player.initialAbilities ?? {
+            recordedYear: 2026,
+            batter: player.batter,
+            pitcher: player.pitcher
+              ? {
+                  velocity: player.pitcher.velocity,
+                  control: player.pitcher.control,
+                  stamina: player.pitcher.stamina,
+                  pitches: player.pitcher.pitches,
+                }
+              : undefined,
+          };
+
+          const renderDelta = (before: number, after: number) => {
+            const diff = Math.round(after) - Math.round(before);
+            if (diff > 0) {
+              return (
+                <span className="inline-flex items-center font-black text-sky-400">
+                  ▲<span className="ml-0.5 text-[10px]">+{diff}</span>
+                </span>
+              );
+            }
+            if (diff < 0) {
+              return (
+                <span className="inline-flex items-center font-black text-rose-400">
+                  ▼<span className="ml-0.5 text-[10px]">{diff}</span>
+                </span>
+              );
+            }
+            return <span className="text-[10px] text-slate-600">-</span>;
+          };
+
+          return (
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between text-[11px] text-slate-400">
+                <span>
+                  基準：<strong className="text-slate-200">{init.recordedYear}年（開始時）</strong>
+                </span>
+                <span>開始時 ➔ 現在の成長比較</span>
+              </div>
+
+              {isPitcher && player.pitcher && init.pitcher ? (
+                <div className="space-y-1.5 tabular-nums">
+                  {/* 球速 */}
+                  <div className="grid grid-cols-[1fr_24px_1.15fr] items-center gap-1.5">
+                    <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/75 px-2.5 py-1.5 text-xs">
+                      <span className="text-slate-400">球速</span>
+                      <span className="font-black text-slate-200">{init.pitcher.velocity}km</span>
+                    </div>
+                    <ArrowRight className="mx-auto h-4 w-4 text-sky-400" />
+                    <div className="flex items-center justify-between rounded-lg border border-sky-500/35 bg-slate-950/90 px-2.5 py-1.5 text-xs">
+                      <span className="text-slate-400">球速</span>
+                      <div className="flex items-center gap-1.5">
+                        <span className="font-black text-white">{player.pitcher.velocity}km</span>
+                        {renderDelta(init.pitcher.velocity, player.pitcher.velocity)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* コントロール・スタミナ */}
+                  {[
+                    { label: 'コントロール', before: init.pitcher.control, after: player.pitcher.control },
+                    { label: 'スタミナ', before: init.pitcher.stamina, after: player.pitcher.stamina },
+                  ].map((row) => (
+                    <div key={row.label} className="grid grid-cols-[1fr_24px_1.15fr] items-center gap-1.5">
+                      <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/75 px-2.5 py-1.5 text-xs">
+                        <span className="text-slate-400">{row.label}</span>
+                        <PowerproRankValue value={row.before} compact />
+                      </div>
+                      <ArrowRight className="mx-auto h-4 w-4 text-sky-400" />
+                      <div className="flex items-center justify-between rounded-lg border border-sky-500/35 bg-slate-950/90 px-2.5 py-1.5 text-xs">
+                        <span className="text-slate-400">{row.label}</span>
+                        <div className="flex items-center gap-1.5">
+                          <PowerproRankValue value={row.after} compact />
+                          {renderDelta(row.before, row.after)}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+
+                  {/* 変化球総変化量 & 球種別比較 */}
+                  {(() => {
+                    const beforeSum = init.pitcher.pitches.reduce((s, x) => s + x.level, 0);
+                    const afterSum = player.pitcher.pitches.reduce((s, x) => s + x.level, 0);
+                    const allTypes = Array.from(
+                      new Set([
+                        ...init.pitcher.pitches.map((p) => p.type),
+                        ...player.pitcher.pitches.map((p) => p.type),
+                      ]),
+                    );
+                    return (
+                      <>
+                        <div className="grid grid-cols-[1fr_24px_1.15fr] items-center gap-1.5">
+                          <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/75 px-2.5 py-1.5 text-xs">
+                            <span className="text-slate-400">総変化量</span>
+                            <span className="font-black text-slate-200">{beforeSum}</span>
+                          </div>
+                          <ArrowRight className="mx-auto h-4 w-4 text-sky-400" />
+                          <div className="flex items-center justify-between rounded-lg border border-sky-500/35 bg-slate-950/90 px-2.5 py-1.5 text-xs">
+                            <span className="text-slate-400">総変化量</span>
+                            <div className="flex items-center gap-1.5">
+                              <span className="font-black text-white">{afterSum}</span>
+                              {renderDelta(beforeSum, afterSum)}
+                            </div>
+                          </div>
+                        </div>
+
+                        <div className="rounded-xl border border-slate-800 bg-slate-950/70 p-2.5">
+                          <div className="mb-1.5 text-[10px] font-bold text-slate-400">球種別変化</div>
+                          <div className="flex flex-wrap gap-1.5">
+                            {allTypes.map((type) => {
+                              const bLv = init.pitcher!.pitches.find((x) => x.type === type)?.level ?? 0;
+                              const aLv = player.pitcher!.pitches.find((x) => x.type === type)?.level ?? 0;
+                              return (
+                                <span
+                                  key={type}
+                                  className="inline-flex items-center gap-1 rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 text-[11px] font-bold text-slate-200"
+                                >
+                                  <span>{PITCH_LABELS[type]}</span>
+                                  <span className="text-slate-400">{bLv === 0 ? '未' : `Lv${bLv}`}</span>
+                                  <span className="text-sky-400">→</span>
+                                  <span className={aLv > bLv ? 'text-sky-300 font-black' : 'text-white'}>
+                                    Lv{aLv}
+                                  </span>
+                                </span>
+                              );
+                            })}
+                          </div>
+                        </div>
+                      </>
+                    );
+                  })()}
+                </div>
+              ) : (
+                <div className="space-y-1.5 tabular-nums">
+                  {/* 弾道 */}
+                  <div className="grid grid-cols-[1fr_24px_1.15fr] items-center gap-1.5">
+                    <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/75 px-2.5 py-1 text-xs">
+                      <span className="text-slate-400">弾道</span>
+                      <TrajectoryArrow level={init.batter.trajectory} />
+                    </div>
+                    <ArrowRight className="mx-auto h-4 w-4 text-sky-400" />
+                    <div className="flex items-center justify-between rounded-lg border border-sky-500/35 bg-slate-950/90 px-2.5 py-1 text-xs">
+                      <span className="text-slate-400">弾道</span>
+                      <div className="flex items-center gap-1.5">
+                        <TrajectoryArrow level={player.batter.trajectory} />
+                        {renderDelta(init.batter.trajectory, player.batter.trajectory)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {/* ミ・パ・走・肩・守・捕 */}
+                  {[
+                    { label: 'ミート', before: init.batter.contact, after: player.batter.contact },
+                    { label: 'パワー', before: init.batter.power, after: player.batter.power },
+                    { label: '走力', before: init.batter.speed, after: player.batter.speed },
+                    { label: '肩力', before: init.batter.arm, after: player.batter.arm },
+                    { label: '守備力', before: init.batter.fielding, after: player.batter.fielding },
+                    { label: '捕球', before: init.batter.catching, after: player.batter.catching },
+                  ].map((row) => (
+                    <div key={row.label} className="grid grid-cols-[1fr_24px_1.15fr] items-center gap-1.5">
+                      <div className="flex items-center justify-between rounded-lg border border-slate-800 bg-slate-950/75 px-2.5 py-1.5 text-xs">
+                        <span className="text-slate-400">{row.label}</span>
+                        <PowerproRankValue value={row.before} compact />
+                      </div>
+                      <ArrowRight className="mx-auto h-4 w-4 text-sky-400" />
+                      <div className="flex items-center justify-between rounded-lg border border-sky-500/35 bg-slate-950/90 px-2.5 py-1.5 text-xs">
+                        <span className="text-slate-400">{row.label}</span>
+                        <div className="flex items-center gap-1.5">
+                          <PowerproRankValue value={row.after} compact />
+                          {renderDelta(row.before, row.after)}
+                        </div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
+          );
+        })()}
 
         {/* ================= 成績・育成タブ ================= */}
         {tab === 'PROFILE' && (

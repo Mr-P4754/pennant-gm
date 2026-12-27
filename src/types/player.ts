@@ -127,6 +127,18 @@ export interface YearlyStatRecord {
   pitching: PitchingStats;
 }
 
+/** 開始時能力スナップショット（パワプロ風「成長表」比較用） */
+export interface InitialAbilitySnapshot {
+  recordedYear: number;
+  batter: BatterAbilities;
+  pitcher?: {
+    velocity: number;
+    control: number;
+    stamina: number;
+    pitches: PitchEntry[];
+  };
+}
+
 /** 選手エンティティ */
 export interface Player {
   id: string;
@@ -145,6 +157,8 @@ export interface Player {
 
   batter: BatterAbilities;
   pitcher?: PitcherAbilities;
+  /** 入団・ゲーム開始時の初期能力（成長表比較用・既存セーブでは読込時に自動補完） */
+  initialAbilities?: InitialAbilitySnapshot;
 
   /** 特殊能力ID（Phase 2で本格拡張） */
   specialAbilities: string[];

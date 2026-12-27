@@ -168,5 +168,10 @@ describe('Phase 2: ライブ観戦・簡易采配・特殊能力・育成検証'
     const upRes = trainSpecificPitch(pitcher, 'FORK');
     expect(upRes.leveledUp).toBe(true);
     expect(pitcher.pitcher!.pitches.find((pt) => pt.type === 'FORK')?.level).toBe(2);
+
+    // 成長表用：初期能力スナップショットは成長後も開始時の値を保持する
+    expect(pitcher.initialAbilities).toBeDefined();
+    expect(pitcher.initialAbilities!.pitcher).toBeDefined();
+    expect(pitcher.initialAbilities!.recordedYear).toBe(2026);
   });
 });

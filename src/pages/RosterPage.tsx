@@ -1,5 +1,15 @@
 import { useMemo, useState } from 'react';
-import { ArrowDownUp, ArrowLeftRight, ArrowUpDown, Eye, Repeat, Sparkles, X } from 'lucide-react';
+import {
+  ArrowDownUp,
+  ArrowLeftRight,
+  ArrowUpDown,
+  ChevronDown,
+  Eye,
+  ListChecks,
+  Repeat,
+  Sparkles,
+  X,
+} from 'lucide-react';
 import { getTeamPlayers } from '../engine/aiManager';
 import {
   ALL_PITCH_CATEGORIES,
@@ -91,14 +101,21 @@ const SHORT_FOCUS_LABELS: Record<TrainingFocus, string> = {
 };
 
 const SHORT_PITCH_LABELS: Record<PitchCategory, string> = {
-  SLIDER: 'スライ',
+  SLIDER: 'スライダ',
   CURVE: 'カーブ',
   FORK: 'フォーク',
-  CHANGEUP: 'チェン',
-  SINKER: 'シンカ',
+  CHANGEUP: 'チェンジ',
+  SINKER: 'シンカー',
   CUTTER: 'カット',
-  SCHUT: 'シュト',
+  SCHUT: 'シュート',
 };
+
+/** 投手一覧・野手一覧のヘッダー＆データ行で完全同一の列定義を共有（スクロールバー有無でのズレ防止） */
+const PITCHER_LIST_GRID =
+  'grid grid-cols-[14px_62px_18px_28px_18px_18px_15px_15px_18px_15px_15px_minmax(60px,1fr)] gap-0.5 px-1.5 sm:grid-cols-[22px_86px_22px_32px_38px_26px_26px_22px_22px_22px_22px_22px_minmax(92px,1fr)] sm:gap-1 sm:px-2';
+
+const BATTER_LIST_GRID =
+  'grid grid-cols-[14px_62px_18px_16px_19px_19px_19px_19px_19px_19px_minmax(64px,1fr)] gap-0.5 px-1.5 sm:grid-cols-[22px_86px_22px_32px_24px_26px_26px_26px_26px_26px_26px_minmax(92px,1fr)] sm:gap-1 sm:px-2';
 
 function getPlayerShortTrainingBadge(p: Player): string {
   if (p.trainingFocus === 'SUB_POSITION') {
@@ -348,6 +365,7 @@ export function RosterPage() {
     swapRotationOrder,
     togglePlayerRosterStatus,
     setPlayerTrainingFocus,
+    bulkSetTrainingFocus,
     convertPlayerPosition,
     autoArrangeUserTeam,
   } = useGameStore();
@@ -359,6 +377,14 @@ export function RosterPage() {
   const [gunFilter, setGunFilter] = useState<'ALL' | 'ICHI_GUN' | 'NI_GUN'>('ALL');
   const [sortKey, setSortKey] = useState<SortKey>('OVR');
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
+  // 一覧の練習欄タップで開くクイック練習編集対象選手ID
+  const [quickTrainPlayerId, setQuickTrainPlayerId] = useState<string | null>(null);
+  // 一括練習指示モーダル状態
+  const [bulkModalOpen, setBulkModalOpen] = useState<boolean>(false);
+  const [bulkScope, setBulkScope] = useState<'CURRENT' | 'ALL_P' | 'ALL_B' | 'YOUNG'>('CURRENT');
+  const [bulkFocus, setBulkFocus] = useState<TrainingFocus | 'AUTO_SMART'>('AUTO_SMART');
+  const [bulkTargetPos, setBulkTargetPos] = useState<TrainingTargetPosition>('OF');
+  const [bulkTargetPitch, setBulkTargetPitch] = useState<PitchCategory>('FORK');
 
   const [useDHView, setUseDHView] = useState<boolean>(false);
   // スタメン2ステップ選択（A＝入替元/左カード、B＝比較先/右カード）
@@ -952,44 +978,63 @@ export function RosterPage() {
                   </option>
                 </select>
               </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  setBulkScope('CURRENT');
+                  setBulkFocus('AUTO_SMART');
+                  setBulkModalOpen(true);
+                }}
+                className="inline-flex h-7 items-center gap-1 rounded-lg border border-fuchsia-400/50 bg-fuchsia-500/20 px-2 text-[11px] font-black text-fuchsia-200 hover:bg-fuchsia-500/30"
+              >
+                <ListChecks className="h-3.5 w-3.5" />
+                一括練習
+              </button>
             </div>
           </div>
 
+          {/* スクロールコンテナ内に sticky ヘッダーを内包することでスクロールバー有無によるズレを完全防止 */}
           <section className="overflow-hidden rounded-xl border-2 border-slate-700/90 bg-slate-900/90 shadow-lg">
-            {isPitcherList ? (
-              <div className="grid grid-cols-[14px_minmax(0,1fr)_18px_28px_18px_18px_15px_15px_18px_15px_15px_42px] items-center gap-0.5 border-b border-slate-800 bg-slate-950/90 px-1.5 py-1.5 text-center text-[10px] font-bold text-slate-400 sm:grid-cols-[24px_minmax(0,1.2fr)_24px_34px_42px_28px_28px_22px_22px_22px_22px_22px_72px] sm:gap-1 sm:px-2">
-                <span>軍</span>
-                <span className="pl-1 text-left">名前</span>
-                <span>調</span>
-                <span className="hidden sm:inline">投打</span>
-                <span>球速</span>
-                <span>コ</span>
-                <span>ス</span>
-                <span className="text-sky-400">←</span>
-                <span className="text-sky-400">↙</span>
-                <span className="text-sky-400">↓</span>
-                <span className="text-sky-400">↘</span>
-                <span className="text-sky-400">→</span>
-                <span>練習</span>
-              </div>
-            ) : (
-              <div className="grid grid-cols-[18px_minmax(0,1fr)_20px_18px_22px_22px_22px_22px_22px_22px_46px] items-center gap-0.5 border-b border-slate-800 bg-slate-950/90 px-2 py-1.5 text-center text-[10px] font-bold text-slate-400 sm:grid-cols-[24px_minmax(0,1.2fr)_24px_34px_26px_28px_28px_28px_28px_28px_28px_72px] sm:gap-1">
-                <span>軍</span>
-                <span className="pl-1 text-left">名前</span>
-                <span>調</span>
-                <span className="hidden sm:inline">投打</span>
-                <span>弾</span>
-                <span>ミ</span>
-                <span>パ</span>
-                <span>走</span>
-                <span>肩</span>
-                <span>守</span>
-                <span>捕</span>
-                <span>練習</span>
-              </div>
-            )}
+            <div className="max-h-[calc(100dvh-295px)] min-h-[260px] divide-y divide-slate-800/70 overflow-y-auto">
+              {/* 固定ヘッダー行（データ行と完全同一のグリッド＆コンテナ幅） */}
+              {isPitcherList ? (
+                <div
+                  className={`sticky top-0 z-10 items-center border-b border-slate-700 bg-slate-950/95 py-1.5 text-center text-[10px] font-bold text-slate-400 backdrop-blur ${PITCHER_LIST_GRID}`}
+                >
+                  <span>軍</span>
+                  <span className="pl-1 text-left">名前</span>
+                  <span>調</span>
+                  <span className="hidden sm:inline">投打</span>
+                  <span>球速</span>
+                  <span>コ</span>
+                  <span>ス</span>
+                  <span className="text-sky-400">←</span>
+                  <span className="text-sky-400">↙</span>
+                  <span className="text-sky-400">↓</span>
+                  <span className="text-sky-400">↘</span>
+                  <span className="text-sky-400">→</span>
+                  <span>練習(タップ)</span>
+                </div>
+              ) : (
+                <div
+                  className={`sticky top-0 z-10 items-center border-b border-slate-700 bg-slate-950/95 py-1.5 text-center text-[10px] font-bold text-slate-400 backdrop-blur ${BATTER_LIST_GRID}`}
+                >
+                  <span>軍</span>
+                  <span className="pl-1 text-left">名前</span>
+                  <span>調</span>
+                  <span className="hidden sm:inline">投打</span>
+                  <span>弾</span>
+                  <span>ミ</span>
+                  <span>パ</span>
+                  <span>走</span>
+                  <span>肩</span>
+                  <span>守</span>
+                  <span>捕</span>
+                  <span>練習(タップ)</span>
+                </div>
+              )}
 
-            <div className="max-h-[calc(100dvh-310px)] min-h-[270px] divide-y divide-slate-800/70 overflow-y-auto">
               {listPlayers.map((p) => {
                 const shortName = getShortPlayerName(p.name, p.isForeign);
                 const isSelected = activePlayer?.id === p.id;
@@ -1004,7 +1049,7 @@ export function RosterPage() {
                       key={p.id}
                       onClick={() => setSelectedPlayerId(p.id)}
                       onDoubleClick={() => openPlayerModal(p.id)}
-                      className={`grid cursor-pointer grid-cols-[14px_minmax(0,1fr)_18px_28px_18px_18px_15px_15px_18px_15px_15px_42px] items-center gap-0.5 px-1.5 py-1 text-center tabular-nums transition sm:grid-cols-[24px_minmax(0,1.2fr)_24px_34px_42px_28px_28px_22px_22px_22px_22px_22px_72px] sm:gap-1 sm:px-2 ${
+                      className={`cursor-pointer items-center py-1 text-center tabular-nums transition ${PITCHER_LIST_GRID} ${
                         isSelected
                           ? 'bg-sky-500/20 ring-1 ring-inset ring-amber-400/90'
                           : 'hover:bg-slate-800/60'
@@ -1024,7 +1069,7 @@ export function RosterPage() {
                         className="px-1 text-[11px] sm:px-1.5 sm:text-xs"
                         trailing={
                           p.injuryDays > 0 ? (
-                            <span className="shrink-0 rounded bg-red-600 px-0.5 text-[9px] font-black text-white">
+                            <span className="shrink-0 rounded bg-red-600 px-0.5 text-[8px] font-black text-white">
                               傷
                             </span>
                           ) : undefined
@@ -1062,9 +1107,18 @@ export function RosterPage() {
                         {dirs.right.join('') || ''}
                       </span>
 
-                      <span className="truncate rounded border border-fuchsia-500/40 bg-fuchsia-500/15 px-1 py-0.5 text-[9px] font-bold text-fuchsia-200 sm:text-[10px]">
-                        {getPlayerShortTrainingBadge(p)}
-                      </span>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setSelectedPlayerId(p.id);
+                          setQuickTrainPlayerId(p.id);
+                        }}
+                        className="inline-flex h-6 w-full items-center justify-between gap-0.5 rounded border border-fuchsia-400/50 bg-fuchsia-500/20 px-1.5 text-[10px] font-bold text-fuchsia-100 transition hover:border-fuchsia-300 hover:bg-fuchsia-500/35"
+                      >
+                        <span className="truncate">{getPlayerShortTrainingBadge(p)}</span>
+                        <ChevronDown className="h-3 w-3 shrink-0 opacity-75" />
+                      </button>
                     </div>
                   );
                 }
@@ -1074,14 +1128,14 @@ export function RosterPage() {
                     key={p.id}
                     onClick={() => setSelectedPlayerId(p.id)}
                     onDoubleClick={() => openPlayerModal(p.id)}
-                    className={`grid cursor-pointer grid-cols-[18px_minmax(0,1fr)_20px_18px_22px_22px_22px_22px_22px_22px_46px] items-center gap-0.5 px-2 py-1 text-center tabular-nums transition sm:grid-cols-[24px_minmax(0,1.2fr)_24px_34px_26px_28px_28px_28px_28px_28px_28px_72px] sm:gap-1 ${
+                    className={`cursor-pointer items-center py-1 text-center tabular-nums transition ${BATTER_LIST_GRID} ${
                       isSelected
                         ? 'bg-sky-500/20 ring-1 ring-inset ring-amber-400/90'
                         : 'hover:bg-slate-800/60'
                     }`}
                   >
                     <span
-                      className={`text-xs font-black ${
+                      className={`text-[11px] font-black sm:text-xs ${
                         p.rosterStatus === 'ICHI_GUN' ? 'text-sky-300' : 'text-slate-500'
                       }`}
                     >
@@ -1091,10 +1145,10 @@ export function RosterPage() {
                     <PlayerNamePlate
                       player={p}
                       label={shortName}
-                      className="text-xs"
+                      className="px-1 text-[11px] sm:px-1.5 sm:text-xs"
                       trailing={
                         p.injuryDays > 0 ? (
-                          <span className="shrink-0 rounded bg-red-600 px-0.5 text-[9px] font-black text-white">
+                          <span className="shrink-0 rounded bg-red-600 px-0.5 text-[8px] font-black text-white">
                             傷
                           </span>
                         ) : undefined
@@ -1117,9 +1171,18 @@ export function RosterPage() {
                     <PowerproRankLetter value={p.batter.fielding} />
                     <PowerproRankLetter value={p.batter.catching} />
 
-                    <span className="truncate rounded border border-fuchsia-500/40 bg-fuchsia-500/15 px-1 py-0.5 text-[9px] font-bold text-fuchsia-200 sm:text-[10px]">
-                      {getPlayerShortTrainingBadge(p)}
-                    </span>
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setSelectedPlayerId(p.id);
+                        setQuickTrainPlayerId(p.id);
+                      }}
+                      className="inline-flex h-6 w-full items-center justify-between gap-0.5 rounded border border-fuchsia-400/50 bg-fuchsia-500/20 px-1.5 text-[10px] font-bold text-fuchsia-100 transition hover:border-fuchsia-300 hover:bg-fuchsia-500/35"
+                    >
+                      <span className="truncate">{getPlayerShortTrainingBadge(p)}</span>
+                      <ChevronDown className="h-3 w-3 shrink-0 opacity-75" />
+                    </button>
                   </div>
                 );
               })}
@@ -1517,6 +1580,362 @@ export function RosterPage() {
           </div>
         </div>
       )}
+
+      {/* ========================================================================
+          モーダル1: 一覧の練習欄タップで開くクイック練習設定ポップアップ
+         ======================================================================== */}
+      {quickTrainPlayerId && game.players[quickTrainPlayerId] && (() => {
+        const qp = game.players[quickTrainPlayerId];
+        const isQP = qp.primaryPosition === 'P' && Boolean(qp.pitcher);
+        const focusList = isQP ? PITCHER_FOCUSES : BATTER_FOCUSES;
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+            onClick={() => setQuickTrainPlayerId(null)}
+          >
+            <div
+              className="w-full max-w-md rounded-t-2xl border border-slate-700 bg-slate-900 p-4 shadow-2xl pb-safe sm:rounded-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+                <div className="flex items-center gap-2">
+                  <PlayerNamePlate player={qp} label={qp.name} className="px-2 py-0.5 text-sm" />
+                  <span className="text-xs font-bold text-slate-400">個人練習設定</span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setQuickTrainPlayerId(null)}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-slate-800 text-slate-300 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="mt-3 grid grid-cols-2 gap-2">
+                {focusList.map((f) => {
+                  const active = qp.trainingFocus === f;
+                  return (
+                    <button
+                      key={f}
+                      type="button"
+                      onClick={async () => {
+                        await setPlayerTrainingFocus(qp.id, f);
+                        if (f !== 'SUB_POSITION' && f !== 'PITCH_LEARN') {
+                          showToast(`${getShortPlayerName(qp.name, qp.isForeign)}の練習を「${TRAINING_FOCUS_LABELS[f]}」に設定`);
+                          setQuickTrainPlayerId(null);
+                        }
+                      }}
+                      className={`min-h-[42px] rounded-xl border px-3 py-2 text-xs font-black transition ${
+                        active
+                          ? 'border-fuchsia-400 bg-fuchsia-500/25 text-white ring-1 ring-fuchsia-400'
+                          : 'border-slate-800 bg-slate-950/70 text-slate-300 hover:border-slate-600'
+                      }`}
+                    >
+                      {TRAINING_FOCUS_LABELS[f]}
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* サブポジ・コンバート対象選択 */}
+              {!isQP && qp.trainingFocus === 'SUB_POSITION' && (
+                <div className="mt-3 space-y-2 rounded-xl border border-amber-500/40 bg-slate-950/70 p-3">
+                  <div className="text-[11px] font-bold text-amber-300">
+                    練習対象ポジションを選択
+                  </div>
+                  <div className="grid grid-cols-3 gap-1.5">
+                    {ALL_TRAINING_POSITIONS.map((pos) => {
+                      const fit =
+                        pos.id === 'OF'
+                          ? getEffectivePositionFit(qp, 'CF')
+                          : getEffectivePositionFit(qp, pos.id);
+                      const selected = (qp.trainingTargetPosition ?? 'OF') === pos.id;
+                      return (
+                        <button
+                          key={pos.id}
+                          type="button"
+                          onClick={async () => {
+                            await setPlayerTrainingFocus(qp.id, 'SUB_POSITION', { position: pos.id });
+                            showToast(`${getShortPlayerName(qp.name, qp.isForeign)}に${pos.label}適性練習を設定`);
+                          }}
+                          className={`rounded-lg border py-1.5 text-xs font-black ${
+                            selected
+                              ? 'border-amber-400 bg-amber-500/25 text-amber-100'
+                              : 'border-slate-800 bg-slate-900 text-slate-300'
+                          }`}
+                        >
+                          {pos.label} ({fit > 0 ? fit : '未'})
+                        </button>
+                      );
+                    })}
+                  </div>
+                  {(() => {
+                    const targetPos = qp.trainingTargetPosition ?? 'OF';
+                    const fit =
+                      targetPos === 'OF'
+                        ? getEffectivePositionFit(qp, 'CF')
+                        : getEffectivePositionFit(qp, targetPos);
+                    const alreadyMain =
+                      targetPos === 'OF'
+                        ? isOutfieldPosition(qp.primaryPosition)
+                        : qp.primaryPosition === targetPos;
+                    return (
+                      <button
+                        type="button"
+                        disabled={fit < 65 || alreadyMain}
+                        onClick={async () => {
+                          const res = await convertPlayerPosition(qp.id, targetPos);
+                          showToast(res.ok ? 'メインポジションをコンバートしました！' : (res.reason ?? 'コンバートできません'));
+                          if (res.ok) setQuickTrainPlayerId(null);
+                        }}
+                        className="mt-1 h-9 w-full rounded-lg bg-amber-500 text-xs font-black text-slate-950 hover:bg-amber-400 disabled:bg-slate-800 disabled:text-slate-500"
+                      >
+                        {alreadyMain
+                          ? '既にメインポジションです'
+                          : fit < 65
+                            ? 'コンバート（適性65以上で解放）'
+                            : '選択ポジションへコンバートする'}
+                      </button>
+                    );
+                  })()}
+                </div>
+              )}
+
+              {/* 指定変化球選択 */}
+              {isQP && qp.pitcher && qp.trainingFocus === 'PITCH_LEARN' && (
+                <div className="mt-3 space-y-2 rounded-xl border border-sky-500/40 bg-slate-950/70 p-3">
+                  <div className="text-[11px] font-bold text-sky-300">
+                    習得・強化する変化球を選択
+                  </div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {ALL_PITCH_CATEGORIES.map((cat) => {
+                      const owned = qp.pitcher!.pitches.find((pt) => pt.type === cat);
+                      const selected = (qp.trainingTargetPitch ?? 'FORK') === cat;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={async () => {
+                            await setPlayerTrainingFocus(qp.id, 'PITCH_LEARN', { pitch: cat });
+                            showToast(`${getShortPlayerName(qp.name, qp.isForeign)}に${PITCH_LABELS[cat]}練習を設定`);
+                            setQuickTrainPlayerId(null);
+                          }}
+                          className={`rounded-lg border px-2 py-1.5 text-xs font-black ${
+                            selected
+                              ? 'border-sky-400 bg-sky-500/25 text-sky-100'
+                              : 'border-slate-800 bg-slate-900 text-slate-300'
+                          }`}
+                        >
+                          {PITCH_LABELS[cat]} ({owned ? `Lv.${owned.level}` : '新規'})
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+          </div>
+        );
+      })()}
+
+      {/* ========================================================================
+          モーダル2: 練習一括指示モーダル
+         ======================================================================== */}
+      {bulkModalOpen && (() => {
+        const targetPlayers =
+          bulkScope === 'CURRENT'
+            ? listPlayers
+            : bulkScope === 'ALL_P'
+              ? allTeamPlayers.filter((p) => p.primaryPosition === 'P')
+              : bulkScope === 'ALL_B'
+                ? allTeamPlayers.filter((p) => p.primaryPosition !== 'P')
+                : allTeamPlayers.filter((p) => p.rosterStatus === 'NI_GUN' && p.age <= 25);
+
+        const scopeHasPitcher = targetPlayers.some((p) => p.primaryPosition === 'P');
+        const scopeHasBatter = targetPlayers.some((p) => p.primaryPosition !== 'P');
+
+        return (
+          <div
+            className="fixed inset-0 z-50 flex items-end justify-center bg-black/70 p-0 backdrop-blur-sm sm:items-center sm:p-4"
+            onClick={() => setBulkModalOpen(false)}
+          >
+            <div
+              className="w-full max-w-md rounded-t-2xl border border-slate-700 bg-slate-900 p-4 shadow-2xl pb-safe sm:rounded-2xl"
+              onClick={(e) => e.stopPropagation()}
+            >
+              <div className="flex items-center justify-between border-b border-slate-800 pb-2.5">
+                <h3 className="flex items-center gap-1.5 text-sm font-black text-white">
+                  <ListChecks className="h-4 w-4 text-fuchsia-400" />
+                  練習の一括指示
+                </h3>
+                <button
+                  type="button"
+                  onClick={() => setBulkModalOpen(false)}
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg bg-slate-800 text-slate-300 hover:text-white"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+
+              <div className="mt-3 space-y-3">
+                {/* 対象範囲 */}
+                <div>
+                  <div className="mb-1.5 text-[11px] font-bold text-slate-400">1. 対象グループ</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    {[
+                      { id: 'CURRENT' as const, label: `現在表示中 (${listPlayers.length}名)` },
+                      {
+                        id: 'ALL_P' as const,
+                        label: `投手全員 (${allTeamPlayers.filter((p) => p.primaryPosition === 'P').length}名)`,
+                      },
+                      {
+                        id: 'ALL_B' as const,
+                        label: `野手全員 (${allTeamPlayers.filter((p) => p.primaryPosition !== 'P').length}名)`,
+                      },
+                      {
+                        id: 'YOUNG' as const,
+                        label: `2軍若手 (${allTeamPlayers.filter((p) => p.rosterStatus === 'NI_GUN' && p.age <= 25).length}名)`,
+                      },
+                    ].map((s) => (
+                      <button
+                        key={s.id}
+                        type="button"
+                        onClick={() => {
+                          setBulkScope(s.id);
+                          setBulkFocus('AUTO_SMART');
+                        }}
+                        className={`rounded-lg border px-2 py-2 text-xs font-bold ${
+                          bulkScope === s.id
+                            ? 'border-emerald-400 bg-emerald-500/20 text-white'
+                            : 'border-slate-800 bg-slate-950/70 text-slate-300'
+                        }`}
+                      >
+                        {s.label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                {/* 練習方針選択 */}
+                <div>
+                  <div className="mb-1.5 text-[11px] font-bold text-slate-400">2. 適用する練習</div>
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setBulkFocus('AUTO_SMART')}
+                      className={`col-span-2 rounded-lg border px-3 py-2 text-xs font-black ${
+                        bulkFocus === 'AUTO_SMART'
+                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                          : 'border-slate-800 bg-slate-950/70 text-slate-300'
+                      }`}
+                    >
+                      ✨ おまかせ（各選手の能力に応じてAI最適割当）
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setBulkFocus('BALANCED')}
+                      className={`rounded-lg border px-2 py-1.5 text-xs font-bold ${
+                        bulkFocus === 'BALANCED'
+                          ? 'border-fuchsia-400 bg-fuchsia-500/25 text-white'
+                          : 'border-slate-800 bg-slate-950/70 text-slate-300'
+                      }`}
+                    >
+                      バランス練習
+                    </button>
+
+                    {scopeHasPitcher && !scopeHasBatter && (
+                      <>
+                        {(['VELOCITY', 'CONTROL', 'STAMINA', 'BREAKING', 'PITCH_LEARN'] as const).map(
+                          (f) => (
+                            <button
+                              key={f}
+                              type="button"
+                              onClick={() => setBulkFocus(f)}
+                              className={`rounded-lg border px-2 py-1.5 text-xs font-bold ${
+                                bulkFocus === f
+                                  ? 'border-fuchsia-400 bg-fuchsia-500/25 text-white'
+                                  : 'border-slate-800 bg-slate-950/70 text-slate-300'
+                              }`}
+                            >
+                              {TRAINING_FOCUS_LABELS[f]}
+                            </button>
+                          ),
+                        )}
+                      </>
+                    )}
+
+                    {scopeHasBatter && !scopeHasPitcher && (
+                      <>
+                        {(['CONTACT', 'POWER', 'SPEED', 'FIELDING', 'SUB_POSITION'] as const).map(
+                          (f) => (
+                            <button
+                              key={f}
+                              type="button"
+                              onClick={() => setBulkFocus(f)}
+                              className={`rounded-lg border px-2 py-1.5 text-xs font-bold ${
+                                bulkFocus === f
+                                  ? 'border-fuchsia-400 bg-fuchsia-500/25 text-white'
+                                  : 'border-slate-800 bg-slate-950/70 text-slate-300'
+                              }`}
+                            >
+                              {TRAINING_FOCUS_LABELS[f]}
+                            </button>
+                          ),
+                        )}
+                      </>
+                    )}
+                  </div>
+
+                  {bulkFocus === 'SUB_POSITION' && (
+                    <select
+                      value={bulkTargetPos}
+                      onChange={(e) => setBulkTargetPos(e.target.value as TrainingTargetPosition)}
+                      className="mt-2 h-9 w-full rounded-lg border border-amber-500/50 bg-slate-950 px-2.5 text-xs font-bold text-amber-200"
+                    >
+                      {ALL_TRAINING_POSITIONS.map((pos) => (
+                        <option key={pos.id} value={pos.id}>
+                          対象ポジション: {pos.label}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
+                  {bulkFocus === 'PITCH_LEARN' && (
+                    <select
+                      value={bulkTargetPitch}
+                      onChange={(e) => setBulkTargetPitch(e.target.value as PitchCategory)}
+                      className="mt-2 h-9 w-full rounded-lg border border-sky-500/50 bg-slate-950 px-2.5 text-xs font-bold text-sky-200"
+                    >
+                      {ALL_PITCH_CATEGORIES.map((cat) => (
+                        <option key={cat} value={cat}>
+                          対象変化球: {PITCH_LABELS[cat]}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+
+                <button
+                  type="button"
+                  disabled={targetPlayers.length === 0}
+                  onClick={async () => {
+                    const count = await bulkSetTrainingFocus(
+                      targetPlayers.map((p) => p.id),
+                      bulkFocus,
+                      { position: bulkTargetPos, pitch: bulkTargetPitch },
+                    );
+                    showToast(`${count}名の練習方針を一括設定しました`);
+                    setBulkModalOpen(false);
+                  }}
+                  className="h-10 w-full rounded-xl bg-emerald-500 text-sm font-black text-slate-950 shadow hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
+                >
+                  {targetPlayers.length}名に一括適用する
+                </button>
+              </div>
+            </div>
+          </div>
+        );
+      })()}
     </div>
   );
 }
