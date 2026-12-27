@@ -8,9 +8,12 @@ import {
   saveGameToDB,
 } from '../db/database';
 import {
+  assignPitcherRoleInTeam,
   autoManageTeamRoster,
   swapIchiNiGunInTeam,
+  swapPitcherUsageInTeam,
   toggleRosterStatusInTeam,
+  type PitcherUsageRole,
 } from '../engine/aiManager';
 import { createNewGameState } from '../engine/generator';
 import { convertMainPosition } from '../engine/growth';
@@ -73,6 +76,16 @@ interface GameStoreState {
   swapLineupPositions: (useDH: boolean, indexA: number, indexB: number) => Promise<void>;
   replaceLineupPlayer: (useDH: boolean, orderIndex: number, newPlayerId: string) => Promise<void>;
   swapRotationOrder: (indexA: number, indexB: number) => Promise<void>;
+  /** 1軍投手2名の起用（先発・勝ち継投・中継ぎ・抑え）を入れ替える */
+  swapPitcherUsage: (
+    playerIdA: string,
+    playerIdB: string,
+  ) => Promise<{ ok: boolean; reason?: string }>;
+  /** 1軍投手1名の起用役割を変更する */
+  assignPitcherRole: (
+    playerId: string,
+    role: PitcherUsageRole,
+  ) => Promise<{ ok: boolean; reason?: string }>;
   autoArrangeUserTeam: () => Promise<void>;
   setTicketPrice: (price: number) => Promise<void>;
   toggleAutoRosterForUser: () => Promise<void>;
@@ -422,6 +435,44 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
 
     await saveGameToDB(next);
     set({ game: next });
+  },
+
+  swapPitcherUsage: async (playerIdA, playerIdB) => {
+    const current = get().game;
+    if (!current) return { ok: false, reason: 'ゲームが読み込まれていません' };
+    const next = structuredClone(current);
+    const res = swapPitcherUsageInTeam(
+      next.teams[next.userTeamId],
+      next.players,
+      playerIdA,
+      playerIdB,
+    );
+    if (!res.ok) {
+      set({ error: res.reason ?? '投手起用の入替に失敗しました' });
+      return res;
+    }
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+    return res;
+  },
+
+  assignPitcherRole: async (playerId, role) => {
+    const current = get().game;
+    if (!current) return { ok: false, reason: 'ゲームが読み込まれていません' };
+    const next = structuredClone(current);
+    const res = assignPitcherRoleInTeam(
+      next.teams[next.userTeamId],
+      next.players,
+      playerId,
+      role,
+    );
+    if (!res.ok) {
+      set({ error: res.reason ?? '役割変更に失敗しました' });
+      return res;
+    }
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+    return res;
   },
 
   autoArrangeUserTeam: async () => {

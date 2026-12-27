@@ -429,3 +429,163 @@ export function swapIchiNiGunInTeam(
 
   return { ok: true };
 }
+
+/** 1軍投手の起用区分 */
+export type PitcherUsageRole = 'ROTATION' | 'SETUP' | 'MIDDLE' | 'CLOSER';
+
+/** チーム内の1軍投手役割リストから重複や2軍・他球団IDを除去して正規化する */
+function normalizePitcherRoles(team: Team, players: Record<string, Player>): void {
+  const isValidIchiPitcher = (id: string | null | undefined): id is string => {
+    if (!id) return false;
+    const p = players[id];
+    return Boolean(p && p.teamId === team.id && p.primaryPosition === 'P' && p.rosterStatus === 'ICHI_GUN' && !p.isRetired);
+  };
+
+  const seen = new Set<string>();
+  const takeUnique = (ids: string[]) => {
+    const out: string[] = [];
+    for (const id of ids) {
+      if (isValidIchiPitcher(id) && !seen.has(id)) {
+        seen.add(id);
+        out.push(id);
+      }
+    }
+    return out;
+  };
+
+  team.rotation = takeUnique(team.rotation);
+  const closer =
+    isValidIchiPitcher(team.relieverRoles.closerId) && !seen.has(team.relieverRoles.closerId)
+      ? team.relieverRoles.closerId
+      : null;
+  if (closer) seen.add(closer);
+  team.relieverRoles.closerId = closer;
+  team.relieverRoles.setupIds = takeUnique(team.relieverRoles.setupIds);
+  team.relieverRoles.middleIds = takeUnique(team.relieverRoles.middleIds);
+
+  // 未割当の1軍投手がいれば中継ぎへ自動編入
+  for (const p of getTeamPlayers(team.id, players)) {
+    if (p.primaryPosition === 'P' && p.rosterStatus === 'ICHI_GUN' && !seen.has(p.id)) {
+      seen.add(p.id);
+      team.relieverRoles.middleIds.push(p.id);
+    }
+  }
+
+  team.rotationIndex =
+    team.rotation.length > 0 ? team.rotationIndex % team.rotation.length : 0;
+}
+
+/**
+ * 1軍投手2名の起用（先発ローテ・勝ち継投・中継ぎ・抑え）を直接入れ替える。
+ * 先発同士・リリーフ同士・先発↔リリーフのどの組み合わせにも対応。
+ */
+export function swapPitcherUsageInTeam(
+  team: Team,
+  players: Record<string, Player>,
+  playerIdA: string,
+  playerIdB: string,
+): { ok: boolean; reason?: string } {
+  if (playerIdA === playerIdB) {
+    return { ok: false, reason: '同じ投手が選択されています' };
+  }
+  const pA = players[playerIdA];
+  const pB = players[playerIdB];
+  if (
+    !pA ||
+    !pB ||
+    pA.teamId !== team.id ||
+    pB.teamId !== team.id ||
+    pA.primaryPosition !== 'P' ||
+    pB.primaryPosition !== 'P' ||
+    pA.rosterStatus !== 'ICHI_GUN' ||
+    pB.rosterStatus !== 'ICHI_GUN'
+  ) {
+    return { ok: false, reason: '自球団の1軍投手を2名選択してください' };
+  }
+
+  normalizePitcherRoles(team, players);
+
+  const swapId = (id: string) =>
+    id === playerIdA ? playerIdB : id === playerIdB ? playerIdA : id;
+
+  team.rotation = team.rotation.map(swapId);
+  team.relieverRoles.setupIds = team.relieverRoles.setupIds.map(swapId);
+  team.relieverRoles.middleIds = team.relieverRoles.middleIds.map(swapId);
+  if (team.relieverRoles.closerId) {
+    team.relieverRoles.closerId = swapId(team.relieverRoles.closerId);
+  }
+
+  return { ok: true };
+}
+
+/**
+ * 1軍投手1名の起用役割（先発・勝ち継投・中継ぎ・抑え）を変更する。
+ * 抑えへ移動した際、元の抑え投手は自動的に勝ち継投へ移される。
+ */
+export function assignPitcherRoleInTeam(
+  team: Team,
+  players: Record<string, Player>,
+  playerId: string,
+  targetRole: PitcherUsageRole,
+): { ok: boolean; reason?: string } {
+  const p = players[playerId];
+  if (
+    !p ||
+    p.teamId !== team.id ||
+    p.primaryPosition !== 'P' ||
+    p.rosterStatus !== 'ICHI_GUN' ||
+    p.isRetired
+  ) {
+    return { ok: false, reason: '自球団の1軍投手を選択してください' };
+  }
+
+  normalizePitcherRoles(team, players);
+
+  const inRotation = team.rotation.includes(playerId);
+  if (inRotation && targetRole !== 'ROTATION' && team.rotation.length <= 1) {
+    return { ok: false, reason: '先発ローテーションは最低1名必要です' };
+  }
+  if (!inRotation && targetRole === 'ROTATION' && team.rotation.length >= 7) {
+    return {
+      ok: false,
+      reason: '先発ローテーションは最大7名までです。先発投手と入れ替えてください',
+    };
+  }
+
+  // 既に同じ役割なら何もしない
+  if (
+    (targetRole === 'ROTATION' && inRotation) ||
+    (targetRole === 'CLOSER' && team.relieverRoles.closerId === playerId) ||
+    (targetRole === 'SETUP' && team.relieverRoles.setupIds.includes(playerId)) ||
+    (targetRole === 'MIDDLE' && team.relieverRoles.middleIds.includes(playerId))
+  ) {
+    return { ok: true };
+  }
+
+  // 元の役割から除外
+  team.rotation = team.rotation.filter((id) => id !== playerId);
+  if (team.relieverRoles.closerId === playerId) {
+    team.relieverRoles.closerId = null;
+  }
+  team.relieverRoles.setupIds = team.relieverRoles.setupIds.filter((id) => id !== playerId);
+  team.relieverRoles.middleIds = team.relieverRoles.middleIds.filter((id) => id !== playerId);
+
+  // 新しい役割へ配置
+  if (targetRole === 'ROTATION') {
+    team.rotation.push(playerId);
+  } else if (targetRole === 'SETUP') {
+    team.relieverRoles.setupIds.push(playerId);
+  } else if (targetRole === 'MIDDLE') {
+    team.relieverRoles.middleIds.push(playerId);
+  } else if (targetRole === 'CLOSER') {
+    if (team.relieverRoles.closerId && team.relieverRoles.closerId !== playerId) {
+      team.relieverRoles.setupIds.unshift(team.relieverRoles.closerId);
+    }
+    team.relieverRoles.closerId = playerId;
+  }
+
+  team.rotationIndex =
+    team.rotation.length > 0 ? team.rotationIndex % team.rotation.length : 0;
+
+  return { ok: true };
+}

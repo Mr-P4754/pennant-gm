@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'vitest';
-import { swapIchiNiGunInTeam, toggleRosterStatusInTeam } from '../../src/engine/aiManager';
+import {
+  assignPitcherRoleInTeam,
+  swapIchiNiGunInTeam,
+  swapPitcherUsageInTeam,
+  toggleRosterStatusInTeam,
+} from '../../src/engine/aiManager';
 import { createNewGameState } from '../../src/engine/generator';
 import {
   applyOffseasonGrowthAndAging,
@@ -236,5 +241,43 @@ describe('Phase 2: ライブ観戦・簡易采配・特殊能力・育成検証'
     expect(promoteRes.ok).toBe(true);
     expect(promoteRes.newStatus).toBe('ICHI_GUN');
     expect(team.relieverRoles.middleIds.includes(starterId)).toBe(true);
+  });
+
+  it('投手起用で先発↔リリーフ・リリーフ同士の入替および役割移動（抑え押し出し含む）が正常動作する', () => {
+    const state = createNewGameState(
+      { gamesPerSeason: 60, bankruptcyMode: 'penalty', autoRosterForUser: false },
+      'HRS',
+      'p2_test_7',
+      20260808,
+    );
+    const team = state.teams.HRS;
+    const starter0 = team.rotation[0];
+    const setup0 = team.relieverRoles.setupIds[0];
+    const middle0 = team.relieverRoles.middleIds[0];
+    const closer0 = team.relieverRoles.closerId!;
+
+    // 先発 ↔ 勝ち継投の入替
+    expect(swapPitcherUsageInTeam(team, state.players, starter0, setup0).ok).toBe(true);
+    expect(team.rotation[0]).toBe(setup0);
+    expect(team.relieverRoles.setupIds[0]).toBe(starter0);
+
+    // 勝ち継投 ↔ 抑えの入替
+    expect(swapPitcherUsageInTeam(team, state.players, starter0, closer0).ok).toBe(true);
+    expect(team.relieverRoles.closerId).toBe(starter0);
+    expect(team.relieverRoles.setupIds[0]).toBe(closer0);
+
+    // 中継ぎ投手を「抑え」へ役割変更すると、元抑えが勝ち継投へ自動退避される
+    expect(assignPitcherRoleInTeam(team, state.players, middle0, 'CLOSER').ok).toBe(true);
+    expect(team.relieverRoles.closerId).toBe(middle0);
+    expect(team.relieverRoles.setupIds.includes(starter0)).toBe(true);
+    expect(team.relieverRoles.middleIds.includes(middle0)).toBe(false);
+
+    // 勝ち継投の投手を「先発」へ移動（6→7名）
+    expect(assignPitcherRoleInTeam(team, state.players, closer0, 'ROTATION').ok).toBe(true);
+    expect(team.rotation.includes(closer0)).toBe(true);
+    expect(team.rotation.length).toBe(7);
+
+    // 先発7名の状態でさらに先発追加しようとすると上限ガード
+    expect(assignPitcherRoleInTeam(team, state.players, starter0, 'ROTATION').ok).toBe(false);
   });
 });

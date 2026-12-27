@@ -11,7 +11,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { getTeamPlayers } from '../engine/aiManager';
+import { getTeamPlayers, type PitcherUsageRole } from '../engine/aiManager';
 import {
   ALL_PITCH_CATEGORIES,
   ALL_TRAINING_POSITIONS,
@@ -67,9 +67,17 @@ type LineupSelection =
   | { source: 'ORDER'; orderIdx: number; playerId: string }
   | { source: 'BENCH'; playerId: string };
 
-type PitcherSelection =
-  | { source: 'ROTATION'; rotIdx: number; playerId: string }
-  | { source: 'BULLPEN'; playerId: string };
+type PitcherSelection = {
+  role: PitcherUsageRole;
+  playerId: string;
+};
+
+const PITCHER_ROLE_LABELS: Record<PitcherUsageRole, string> = {
+  ROTATION: '先発',
+  SETUP: '勝ち継投',
+  MIDDLE: '中継ぎ',
+  CLOSER: '抑え',
+};
 
 const BATTER_FOCUSES: TrainingFocus[] = [
   'BALANCED',
@@ -423,7 +431,8 @@ export function RosterPage() {
     swapLineupOrder,
     swapLineupPositions,
     replaceLineupPlayer,
-    swapRotationOrder,
+    swapPitcherUsage,
+    assignPitcherRole,
     togglePlayerRosterStatus,
     swapIchiNiGunPlayers,
     setPlayerTrainingFocus,
@@ -610,9 +619,16 @@ export function RosterPage() {
     setLineupSelB(null);
   };
 
-  // 投手起用選択ハンドラ（即入替せず、A→Bへ比較セット）
+  // 投手起用選択ハンドラ（即入替せず、A→Bへ比較セット。先発・リリーフ全役割対応）
   const pitcherPlayerA = pitchSelA ? game.players[pitchSelA.playerId] ?? null : null;
   const pitcherPlayerB = pitchSelB ? game.players[pitchSelB.playerId] ?? null : null;
+
+  const getPitcherCurrentRole = (playerId: string): PitcherUsageRole => {
+    if (userTeam.rotation.includes(playerId)) return 'ROTATION';
+    if (userTeam.relieverRoles.closerId === playerId) return 'CLOSER';
+    if (userTeam.relieverRoles.setupIds.includes(playerId)) return 'SETUP';
+    return 'MIDDLE';
+  };
 
   const handleSelectPitcherTarget = (target: PitcherSelection) => {
     if (!pitchSelA) {
@@ -631,26 +647,47 @@ export function RosterPage() {
     setPitchSelB(target);
   };
 
-  const canConfirmRotationSwap = Boolean(
-    pitchSelA &&
-      pitchSelB &&
-      pitchSelA.source === 'ROTATION' &&
-      pitchSelB.source === 'ROTATION',
+  const canConfirmPitcherSwap = Boolean(
+    pitcherPlayerA &&
+      pitcherPlayerB &&
+      pitcherPlayerA.id !== pitcherPlayerB.id &&
+      pitcherPlayerA.rosterStatus === 'ICHI_GUN' &&
+      pitcherPlayerB.rosterStatus === 'ICHI_GUN',
   );
 
-  const handleConfirmRotationSwap = async () => {
-    if (
-      !pitchSelA ||
-      !pitchSelB ||
-      pitchSelA.source !== 'ROTATION' ||
-      pitchSelB.source !== 'ROTATION'
-    ) {
-      return;
+  const isSameRolePitcherSwap = Boolean(
+    pitchSelA && pitchSelB && pitchSelA.role === pitchSelB.role,
+  );
+
+  const handleConfirmPitcherSwap = async () => {
+    if (!pitcherPlayerA || !pitcherPlayerB || !canConfirmPitcherSwap) return;
+    const res = await swapPitcherUsage(pitcherPlayerA.id, pitcherPlayerB.id);
+    if (res.ok) {
+      const nameA = getShortPlayerName(pitcherPlayerA.name, pitcherPlayerA.isForeign);
+      const nameB = getShortPlayerName(pitcherPlayerB.name, pitcherPlayerB.isForeign);
+      showToast(
+        pitchSelA?.role === 'ROTATION' && pitchSelB?.role === 'ROTATION'
+          ? `先発ローテ順を入替（${nameA} ⇄ ${nameB}）`
+          : `投手起用を入替（${nameA} ⇄ ${nameB}）`,
+      );
+      setPitchSelA(null);
+      setPitchSelB(null);
+    } else if (res.reason) {
+      showToast(res.reason);
     }
-    await swapRotationOrder(pitchSelA.rotIdx, pitchSelB.rotIdx);
-    showToast('先発ローテーション順を入れ替えました');
-    setPitchSelA(null);
-    setPitchSelB(null);
+  };
+
+  const handleAssignPitcherARole = async (targetRole: PitcherUsageRole) => {
+    if (!pitcherPlayerA) return;
+    const res = await assignPitcherRole(pitcherPlayerA.id, targetRole);
+    if (res.ok) {
+      const nameA = getShortPlayerName(pitcherPlayerA.name, pitcherPlayerA.isForeign);
+      showToast(`${nameA}を「${PITCHER_ROLE_LABELS[targetRole]}」へ変更しました`);
+      setPitchSelA(null);
+      setPitchSelB(null);
+    } else if (res.reason) {
+      showToast(res.reason);
+    }
   };
 
   const handleSwitchCategory = (nextCat: CategoryTab) => {
@@ -1485,57 +1522,99 @@ export function RosterPage() {
             />
           </div>
 
-          <div className="flex items-center justify-between gap-1.5 rounded-lg border border-slate-800 bg-slate-900/90 px-2 py-1">
-            <div className="truncate text-[10px] text-slate-400">
-              {!pitchSelA
-                ? '2人タップで比較（先発同士で登板順入替）'
-                : !pitchSelB
-                  ? '2人目をタップ'
-                  : canConfirmRotationSwap
-                    ? '先発ローテ入替OK'
-                    : '比較中'}
-            </div>
+          {/* 操作バー（固定2行で選択有無による縦ズレなし：1行目＝2名入替 / 2行目＝Aの役割変更） */}
+          <div className="space-y-1 rounded-lg border border-slate-800 bg-slate-900/90 px-2 py-1.5">
+            <div className="flex items-center justify-between gap-1.5">
+              <div className="truncate text-[10px] text-slate-400">
+                {!pitcherPlayerA
+                  ? '2名タップで起用入替 / 1名選択で役割変更'
+                  : !pitcherPlayerB
+                    ? `${getShortPlayerName(pitcherPlayerA.name, pitcherPlayerA.isForeign)}を選択中（2人目で入替／下で役割変更）`
+                    : `${PITCHER_ROLE_LABELS[getPitcherCurrentRole(pitcherPlayerA.id)]} ⇄ ${PITCHER_ROLE_LABELS[getPitcherCurrentRole(pitcherPlayerB.id)]} 入替OK`}
+              </div>
 
-            <div className="flex shrink-0 items-center gap-1">
-              {(pitchSelA || pitchSelB) && (
+              <div className="flex shrink-0 items-center gap-1">
+                {(pitchSelA || pitchSelB) && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPitchSelA(null);
+                      setPitchSelB(null);
+                    }}
+                    className="inline-flex h-7 items-center gap-0.5 rounded-md border border-slate-700 bg-slate-800 px-2 text-[10px] font-bold text-slate-300 hover:text-white"
+                  >
+                    <X className="h-3 w-3" />
+                    解除
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => {
-                    setPitchSelA(null);
-                    setPitchSelB(null);
-                  }}
-                  className="inline-flex h-7 items-center gap-0.5 rounded-md border border-slate-700 bg-slate-800 px-2 text-[10px] font-bold text-slate-300 hover:text-white"
+                  disabled={!canConfirmPitcherSwap}
+                  onClick={handleConfirmPitcherSwap}
+                  className="inline-flex h-7 items-center gap-1 rounded-md bg-emerald-500 px-2.5 text-[11px] font-black text-slate-950 shadow transition hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
                 >
-                  <X className="h-3 w-3" />
-                  解除
+                  <ArrowLeftRight className="h-3 w-3" />
+                  {isSameRolePitcherSwap ? '登板順を入替' : '起用を入替'}
                 </button>
-              )}
-              <button
-                type="button"
-                disabled={!canConfirmRotationSwap}
-                onClick={handleConfirmRotationSwap}
-                className="inline-flex h-7 items-center gap-1 rounded-md bg-emerald-500 px-2.5 text-[11px] font-black text-slate-950 shadow transition hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
-              >
-                <ArrowLeftRight className="h-3 w-3" />
-                登板順を入替
-              </button>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-1 border-t border-slate-800/80 pt-1">
+              <span className="shrink-0 text-[10px] font-bold text-slate-400">
+                {pitcherPlayerA
+                  ? `${getShortPlayerName(pitcherPlayerA.name, pitcherPlayerA.isForeign)}の役割:`
+                  : 'Aの役割変更:'}
+              </span>
+              <div className="grid flex-1 grid-cols-4 gap-1">
+                {(
+                  [
+                    { id: 'ROTATION' as const, label: '先発', activeCls: 'border-rose-400 bg-rose-500/30 text-rose-100' },
+                    { id: 'SETUP' as const, label: '勝ち継投', activeCls: 'border-sky-400 bg-sky-500/30 text-sky-100' },
+                    { id: 'MIDDLE' as const, label: '中継ぎ', activeCls: 'border-slate-400 bg-slate-600/50 text-white' },
+                    { id: 'CLOSER' as const, label: '抑え', activeCls: 'border-amber-400 bg-amber-500/30 text-amber-100' },
+                  ] as const
+                ).map((r) => {
+                  const currentRole = pitcherPlayerA
+                    ? getPitcherCurrentRole(pitcherPlayerA.id)
+                    : null;
+                  const isCurrent = currentRole === r.id;
+                  return (
+                    <button
+                      key={r.id}
+                      type="button"
+                      disabled={!pitcherPlayerA || isCurrent}
+                      onClick={() => handleAssignPitcherARole(r.id)}
+                      className={`h-6 rounded border text-[10px] font-black transition ${
+                        isCurrent
+                          ? r.activeCls
+                          : pitcherPlayerA
+                            ? 'border-slate-700 bg-slate-950/80 text-slate-200 hover:border-emerald-400 hover:text-white'
+                            : 'border-slate-800 bg-slate-950/50 text-slate-600'
+                      }`}
+                    >
+                      {r.label}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
           </div>
 
-          {/* 投手起用リスト（先発・ブルペンすべて2列配置） */}
+          {/* 投手起用リスト（先発・ブルペンすべて2列配置・全役割入替／移動対応） */}
           <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
             <section className="rounded-xl border border-slate-800 bg-slate-900/90 p-2.5">
               <div className="mb-2 flex items-center justify-between rounded bg-rose-600/35 px-2.5 py-1">
-                <h2 className="text-xs font-black text-rose-100">先発ローテーション</h2>
-                <span className="text-[10px] text-rose-200/80">2名選択 → 登板順を入替</span>
+                <h2 className="text-xs font-black text-rose-100">
+                  先発ローテーション（{ichiStarterPitchers.length}）
+                </h2>
+                <span className="text-[10px] text-rose-200/80">先発↔リリーフ入替もOK</span>
               </div>
               <div className="grid grid-cols-2 gap-1.5">
-                {userTeam.rotation.map((pid, idx) => {
-                  const p = game.players[pid];
-                  if (!p || !p.pitcher) return null;
+                {ichiStarterPitchers.map((p, idx) => {
+                  const pid = p.id;
                   const shortName = getShortPlayerName(p.name, p.isForeign);
                   const isNext =
-                    idx === userTeam.rotationIndex % Math.max(1, userTeam.rotation.length);
+                    idx === userTeam.rotationIndex % Math.max(1, ichiStarterPitchers.length);
                   const isA = pitchSelA?.playerId === pid;
                   const isB = pitchSelB?.playerId === pid;
                   return (
@@ -1544,8 +1623,7 @@ export function RosterPage() {
                       type="button"
                       onClick={() =>
                         handleSelectPitcherTarget({
-                          source: 'ROTATION',
-                          rotIdx: idx,
+                          role: 'ROTATION',
                           playerId: pid,
                         })
                       }
@@ -1574,67 +1652,93 @@ export function RosterPage() {
             </section>
 
             <section className="rounded-xl border border-slate-800 bg-slate-900/90 p-2.5 space-y-2.5">
-              {[
-                {
-                  title: '勝ち継投',
-                  headerCls: 'bg-sky-600/35 text-sky-100',
-                  cardCls: 'border-sky-500/35 bg-sky-500/10',
-                  ids: userTeam.relieverRoles.setupIds,
-                },
-                {
-                  title: '中継ぎ・ビハインド',
-                  headerCls: 'bg-slate-700/70 text-slate-100',
-                  cardCls: 'border-slate-700 bg-slate-950/70',
-                  ids: userTeam.relieverRoles.middleIds,
-                },
-                {
-                  title: '抑え',
-                  headerCls: 'bg-amber-600/35 text-amber-100',
-                  cardCls: 'border-amber-500/35 bg-amber-500/10',
-                  ids: userTeam.relieverRoles.closerId ? [userTeam.relieverRoles.closerId] : [],
-                },
-              ].map((group) => (
-                <div key={group.title}>
-                  <div
-                    className={`mb-1.5 rounded px-2.5 py-0.5 text-[11px] font-black ${group.headerCls}`}
-                  >
-                    {group.title}
-                  </div>
-                  <div className="grid grid-cols-2 gap-1.5">
-                    {group.ids.map((pid) => {
-                      const p = game.players[pid];
-                      if (!p || !p.pitcher) return null;
-                      const shortName = getShortPlayerName(p.name, p.isForeign);
-                      const isA = pitchSelA?.playerId === pid;
-                      const isB = pitchSelB?.playerId === pid;
-                      return (
+              {(() => {
+                const setupPlayers = userTeam.relieverRoles.setupIds
+                  .map((id) => game.players[id])
+                  .filter(
+                    (p): p is Player =>
+                      Boolean(p && p.pitcher && p.rosterStatus === 'ICHI_GUN' && p.primaryPosition === 'P'),
+                  );
+                const setupIdSet = new Set(setupPlayers.map((p) => p.id));
+                const middlePlayers = ichiRelieverPitchers.filter((p) => !setupIdSet.has(p.id));
+                const closerPlayers = ichiCloserPitcher ? [ichiCloserPitcher] : [];
+
+                return [
+                  {
+                    role: 'SETUP' as const,
+                    title: `勝ち継投（${setupPlayers.length}）`,
+                    headerCls: 'bg-sky-600/35 text-sky-100',
+                    cardCls: 'border-sky-500/35 bg-sky-500/10 hover:border-sky-400/70',
+                    players: setupPlayers,
+                  },
+                  {
+                    role: 'MIDDLE' as const,
+                    title: `中継ぎ・ビハインド（${middlePlayers.length}）`,
+                    headerCls: 'bg-slate-700/70 text-slate-100',
+                    cardCls: 'border-slate-700 bg-slate-950/70 hover:border-slate-500',
+                    players: middlePlayers,
+                  },
+                  {
+                    role: 'CLOSER' as const,
+                    title: `抑え（${closerPlayers.length}）`,
+                    headerCls: 'bg-amber-600/35 text-amber-100',
+                    cardCls: 'border-amber-500/35 bg-amber-500/10 hover:border-amber-400/70',
+                    players: closerPlayers,
+                  },
+                ].map((group) => (
+                  <div key={group.role}>
+                    <div
+                      className={`mb-1.5 flex items-center justify-between rounded px-2.5 py-0.5 text-[11px] font-black ${group.headerCls}`}
+                    >
+                      <span>{group.title}</span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-1.5">
+                      {group.players.map((p) => {
+                        const pid = p.id;
+                        const shortName = getShortPlayerName(p.name, p.isForeign);
+                        const isA = pitchSelA?.playerId === pid;
+                        const isB = pitchSelB?.playerId === pid;
+                        return (
+                          <button
+                            key={pid}
+                            type="button"
+                            onClick={() =>
+                              handleSelectPitcherTarget({ role: group.role, playerId: pid })
+                            }
+                            className={`grid grid-cols-[16px_minmax(0,1fr)_18px] items-center gap-1 rounded-lg border px-1.5 py-1.5 text-left transition ${
+                              isA
+                                ? 'border-amber-400 bg-amber-500/20 ring-1 ring-amber-400'
+                                : isB
+                                  ? 'border-sky-400 bg-sky-500/20 ring-1 ring-sky-400'
+                                  : group.cardCls
+                            }`}
+                          >
+                            <span className="flex justify-center">
+                              <PowerproRankLetter value={calcPlayerOverall(p)} />
+                            </span>
+                            <span className="truncate rounded border border-rose-400/50 bg-rose-500/25 px-1.5 py-0.5 text-xs font-black text-rose-50">
+                              {shortName}
+                            </span>
+                            <ConditionFaceIcon condition={p.condition} size={17} />
+                          </button>
+                        );
+                      })}
+                      {group.players.length === 0 && (
                         <button
-                          key={pid}
                           type="button"
-                          onClick={() =>
-                            handleSelectPitcherTarget({ source: 'BULLPEN', playerId: pid })
-                          }
-                          className={`grid grid-cols-[16px_minmax(0,1fr)_18px] items-center gap-1 rounded-lg border px-1.5 py-1.5 text-left transition ${
-                            isA
-                              ? 'border-amber-400 bg-amber-500/20 ring-1 ring-amber-400'
-                              : isB
-                                ? 'border-sky-400 bg-sky-500/20 ring-1 ring-sky-400'
-                                : group.cardCls
-                          }`}
+                          disabled={!pitcherPlayerA}
+                          onClick={() => handleAssignPitcherARole(group.role)}
+                          className="col-span-2 rounded-lg border border-dashed border-emerald-500/45 bg-emerald-500/5 py-1.5 text-center text-[11px] font-bold text-emerald-300 transition hover:bg-emerald-500/15 disabled:border-slate-800 disabled:bg-transparent disabled:text-slate-500"
                         >
-                          <span className="flex justify-center">
-                            <PowerproRankLetter value={calcPlayerOverall(p)} />
-                          </span>
-                          <span className="truncate rounded border border-rose-400/50 bg-rose-500/25 px-1.5 py-0.5 text-xs font-black text-rose-50">
-                            {shortName}
-                          </span>
-                          <ConditionFaceIcon condition={p.condition} size={17} />
+                          {pitcherPlayerA
+                            ? `あき（タップで${getShortPlayerName(pitcherPlayerA.name, pitcherPlayerA.isForeign)}を配置）`
+                            : 'あき'}
                         </button>
-                      );
-                    })}
+                      )}
+                    </div>
                   </div>
-                </div>
-              ))}
+                ));
+              })()}
             </section>
           </div>
         </div>
