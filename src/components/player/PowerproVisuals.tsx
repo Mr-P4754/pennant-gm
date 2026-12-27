@@ -1,5 +1,14 @@
+import type { ReactNode } from 'react';
 import type { PitchCategory, PitchEntry, Player, Position } from '../../types/player';
-import { PITCH_LABELS, toRank, type AbilityRank } from '../../engine/rank';
+import {
+  getEffectivePositionFit,
+  getPlayerColorGroups,
+  isOutfieldPosition,
+  PITCH_LABELS,
+  toRank,
+  type AbilityRank,
+  type PositionColorGroup,
+} from '../../engine/rank';
 
 /** ポジション区分（投・捕・内・外）ごとのパワプロ風カラープレート定義 */
 export function getPositionPlateStyle(pos: Position | 'DH'): {
@@ -52,6 +61,65 @@ export function getPositionPlateStyle(pos: Position | 'DH'): {
     badgeBg: 'bg-emerald-500 text-slate-950',
     group: 'OF',
   };
+}
+
+/** 区分ごとのRGBAカラー定義（最大3色マルチポジション・ネームプレート用） */
+const GROUP_RGBA: Record<PositionColorGroup, { strong: string; border: string }> = {
+  P: { strong: 'rgba(244, 63, 94, 0.72)', border: 'rgba(251, 113, 133, 0.8)' }, // ピンク/赤
+  C: { strong: 'rgba(14, 165, 233, 0.72)', border: 'rgba(56, 189, 248, 0.8)' }, // 水色
+  IF: { strong: 'rgba(234, 179, 8, 0.72)', border: 'rgba(250, 204, 21, 0.8)' }, // 黄
+  OF: { strong: 'rgba(16, 185, 129, 0.72)', border: 'rgba(52, 211, 153, 0.8)' }, // 緑
+};
+
+/**
+ * パワプロ風 最大3色マルチポジション・ネームプレート
+ * - メイン適性のみ: 単色
+ * - サブ区分1種あり: 2色セパレート（左メイン／右サブ）
+ * - サブ区分2種以上あり: 3色セパレート（左メイン／中サブ1／右サブ2）
+ */
+export function PlayerNamePlate({
+  player,
+  label,
+  className = '',
+  leading,
+  trailing,
+}: {
+  player: Player;
+  label: string;
+  className?: string;
+  leading?: ReactNode;
+  trailing?: ReactNode;
+}) {
+  const groups = getPlayerColorGroups(player);
+  const c1 = GROUP_RGBA[groups[0]].strong;
+  const borderColor = GROUP_RGBA[groups[0]].border;
+
+  let backgroundImage: string;
+  if (groups.length === 1) {
+    backgroundImage = `linear-gradient(180deg, ${c1} 0%, ${c1.replace('0.72', '0.45')} 100%)`;
+  } else if (groups.length === 2) {
+    const c2 = GROUP_RGBA[groups[1]].strong;
+    backgroundImage = `linear-gradient(102deg, ${c1} 0% 48%, ${c2} 52% 100%)`;
+  } else {
+    const c2 = GROUP_RGBA[groups[1]].strong;
+    const c3 = GROUP_RGBA[groups[2]].strong;
+    backgroundImage = `linear-gradient(102deg, ${c1} 0% 32%, ${c2} 34% 66%, ${c3} 68% 100%)`;
+  }
+
+  return (
+    <span
+      style={{ backgroundImage, borderColor }}
+      className={`inline-flex min-w-0 items-center justify-between gap-1 rounded border px-1.5 py-0.5 text-white shadow-inner ${className}`}
+    >
+      <span className="flex min-w-0 items-center gap-1">
+        {leading}
+        <span className="truncate font-black drop-shadow-[0_1px_1.5px_rgba(0,0,0,0.85)]">
+          {label}
+        </span>
+      </span>
+      {trailing}
+    </span>
+  );
 }
 
 /** パワプロ風 S〜G ランク文字の色クラス */
@@ -292,9 +360,15 @@ export function FieldingPositionMap({
     C: { x: 90, y: 132 },
   };
 
-  const entries = (Object.entries(player.positionFit) as Array<[Position, number]>).filter(
-    ([, fit]) => typeof fit === 'number' && fit > 0,
-  );
+  // 外野（LF/CF/RF）は統一された「外」適性として3ポジションすべてに同じランクを表示
+  const allPositions: Position[] = ['P', 'C', '1B', '2B', '3B', 'SS', 'LF', 'CF', 'RF'];
+  const entries: Array<[Position, number]> = [];
+  for (const pos of allPositions) {
+    const fit = getEffectivePositionFit(player, pos);
+    if (fit > 0) {
+      entries.push([pos, fit]);
+    }
+  }
 
   const widthCls = size === 'sm' ? 'w-[76px]' : 'w-[132px]';
 
@@ -330,14 +404,14 @@ export function FieldingPositionMap({
       {entries.map(([pos, fit]) => {
         const coord = posCoords[pos];
         if (!coord) return null;
-        // メイン守備位置は守備力ベース、サブ守備位置は適性値で補正した実効守備ランクを算出
-        const effectiveDefense =
-          pos === player.primaryPosition
-            ? player.batter.fielding
-            : Math.round(player.batter.fielding * (0.45 + (fit / 100) * 0.55));
+        const isPrimary =
+          pos === player.primaryPosition ||
+          (isOutfieldPosition(pos) && isOutfieldPosition(player.primaryPosition));
+        const effectiveDefense = isPrimary
+          ? player.batter.fielding
+          : Math.round(player.batter.fielding * (0.45 + (fit / 100) * 0.55));
         const rank = toRank(effectiveDefense);
         const fillHex = getRankHexColor(rank);
-        const isPrimary = pos === player.primaryPosition;
 
         return (
           <g key={pos} transform={`translate(${coord.x}, ${coord.y})`}>

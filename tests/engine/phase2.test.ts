@@ -3,6 +3,11 @@ import { createNewGameState } from '../../src/engine/generator';
 import { applyOffseasonGrowthAndAging } from '../../src/engine/growth';
 import { PRNG } from '../../src/engine/prng';
 import {
+  getConsolidatedPositionFits,
+  getEffectivePositionFit,
+  getPlayerColorGroups,
+} from '../../src/engine/rank';
+import {
   commitLiveUserMatch,
   createLiveUserMatchSession,
 } from '../../src/engine/seasonRunner';
@@ -89,5 +94,32 @@ describe('Phase 2: ライブ観戦・簡易采配・特殊能力・育成検証'
 
     applyOffseasonGrowthAndAging(youngBatter, 3, new PRNG(777));
     expect(youngBatter.batter.power).toBeGreaterThan(powerBefore);
+  });
+
+  it('外野適性は左・中・右で統一評価され、サブポジション区分は最大3色にまとまる', () => {
+    const state = createNewGameState(
+      { gamesPerSeason: 60, bankruptcyMode: 'penalty', autoRosterForUser: false },
+      'TKY',
+      'p2_test_4',
+      20260505,
+    );
+    const sample = Object.values(state.players).find((p) => p.primaryPosition === 'LF')!;
+    // 左翼のみに設定された既存セーブ相当でも LF/CF/RF すべて共通の「外」適性として機能する
+    sample.positionFit = { LF: 100, '1B': 75, C: 65, P: 50 };
+
+    expect(getEffectivePositionFit(sample, 'LF')).toBe(100);
+    expect(getEffectivePositionFit(sample, 'CF')).toBe(100);
+    expect(getEffectivePositionFit(sample, 'RF')).toBe(100);
+
+    // 統合適性リストでは外野は「外」1件にまとまる
+    const consolidated = getConsolidatedPositionFits(sample);
+    const ofEntries = consolidated.filter((e) => e.label === '外');
+    expect(ofEntries.length).toBe(1);
+    expect(ofEntries[0].fit).toBe(100);
+
+    // 4区分持っていても最大3色（メインOF先頭）に制限される
+    const groups = getPlayerColorGroups(sample);
+    expect(groups.length).toBe(3);
+    expect(groups[0]).toBe('OF');
   });
 });

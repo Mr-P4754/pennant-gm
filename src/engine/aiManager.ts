@@ -1,6 +1,6 @@
 import type { Player, Position } from '../types/player';
 import type { LineupSlot, Team } from '../types/team';
-import { calcBatterOverall, calcPitcherOverall } from './rank';
+import { calcBatterOverall, calcPitcherOverall, getEffectivePositionFit } from './rank';
 
 const FIELD_POSITIONS: Exclude<Position, 'P'>[] = [
   'C',
@@ -22,7 +22,7 @@ export function getTeamPlayers(teamId: string, players: Record<string, Player>):
  * 選手の特定ポジションでの起用スコア（能力×ポジション適性×コンディション）
  */
 function positionScore(player: Player, pos: Exclude<Position, 'P'>): number {
-  const fit = player.positionFit[pos] ?? 0;
+  const fit = getEffectivePositionFit(player, pos);
   if (fit <= 0) return -1;
   const ovr = calcBatterOverall(player);
   const condBonus = player.condition * 2.5;

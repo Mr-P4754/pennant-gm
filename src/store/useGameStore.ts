@@ -40,6 +40,8 @@ interface GameStoreState {
   togglePlayerRosterStatus: (playerId: string) => Promise<void>;
   setPlayerTrainingFocus: (playerId: string, focus: TrainingFocus) => Promise<void>;
   swapLineupOrder: (useDH: boolean, indexA: number, indexB: number) => Promise<void>;
+  /** 打順を変えずに2選手間の守備位置のみを入れ替える */
+  swapLineupPositions: (useDH: boolean, indexA: number, indexB: number) => Promise<void>;
   replaceLineupPlayer: (useDH: boolean, orderIndex: number, newPlayerId: string) => Promise<void>;
   swapRotationOrder: (indexA: number, indexB: number) => Promise<void>;
   autoArrangeUserTeam: () => Promise<void>;
@@ -228,6 +230,24 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     lineup.forEach((slot, idx) => {
       slot.order = idx + 1;
     });
+
+    await saveGameToDB(next);
+    set({ game: next });
+  },
+
+  swapLineupPositions: async (useDH, indexA, indexB) => {
+    const current = get().game;
+    if (!current || indexA === indexB) return;
+    const next = structuredClone(current);
+    const team = next.teams[next.userTeamId];
+    const lineup = useDH ? team.lineupDH : team.lineupNoDH;
+    if (!lineup[indexA] || !lineup[indexB]) return;
+    // DHなしの投手枠とは守備位置交換不可
+    if (lineup[indexA].position === 'P' || lineup[indexB].position === 'P') return;
+
+    const tmpPos = lineup[indexA].position;
+    lineup[indexA].position = lineup[indexB].position;
+    lineup[indexB].position = tmpPos;
 
     await saveGameToDB(next);
     set({ game: next });

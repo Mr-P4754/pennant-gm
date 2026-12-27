@@ -1,12 +1,14 @@
 import { useMemo, useState } from 'react';
-import { ArrowDownUp, ArrowLeftRight, ArrowUpDown, Eye, Sparkles, X } from 'lucide-react';
+import { ArrowDownUp, ArrowLeftRight, ArrowUpDown, Eye, Repeat, Sparkles, X } from 'lucide-react';
 import { getTeamPlayers } from '../engine/aiManager';
 import { TRAINING_FOCUS_LABELS } from '../engine/growth';
 import {
   calcPlayerOverall,
   formatAvg,
   formatEra,
+  getEffectivePositionFit,
   getShortPlayerName,
+  isOutfieldPosition,
   POSITION_LABELS,
 } from '../engine/rank';
 import { useGameStore } from '../store/useGameStore';
@@ -18,6 +20,7 @@ import {
   getDirectionalPitchLevels,
   getPositionPlateStyle,
   PitchArsenalChart,
+  PlayerNamePlate,
   PowerproRankLetter,
   PowerproRankValue,
   TrajectoryArrow,
@@ -104,7 +107,6 @@ function BatterCompareCard({
     );
   }
 
-  const st = getPositionPlateStyle(player.primaryPosition);
   const shortName = getShortPlayerName(player.name, player.isForeign);
   const sb = player.seasonStats.batting;
   const handStr = `${player.throwHand === 'R' ? '右' : '左'}${
@@ -113,17 +115,17 @@ function BatterCompareCard({
 
   return (
     <div className={`rounded-xl border-2 p-1.5 shadow-lg ${borderCls}`}>
-      {/* ヘッダー：枠ラベル＋名前＋投打＋顔＋詳細（1行圧縮） */}
+      {/* ヘッダー：枠ラベル＋最大3色名前プレート＋投打＋顔＋詳細 */}
       <div className="flex items-center justify-between gap-1 border-b border-slate-800 pb-1">
         <div className="flex min-w-0 items-center gap-1">
           <span className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-black ${badgeCls}`}>
             {slotLabel}
           </span>
-          <span
-            className={`truncate rounded border px-1 py-0.2 text-[11px] font-black leading-tight ${st.bg} ${st.border} ${st.text}`}
-          >
-            {shortName}
-          </span>
+          <PlayerNamePlate
+            player={player}
+            label={shortName}
+            className="px-1.5 py-[1px] text-[11px] leading-tight"
+          />
           <span className="shrink-0 text-[9px] font-bold text-slate-400">{handStr}</span>
         </div>
         <div className="flex shrink-0 items-center gap-1">
@@ -292,6 +294,7 @@ export function RosterPage() {
   const {
     game,
     swapLineupOrder,
+    swapLineupPositions,
     replaceLineupPlayer,
     swapRotationOrder,
     togglePlayerRosterStatus,
@@ -401,7 +404,33 @@ export function RosterPage() {
     setLineupSelB(target);
   };
 
-  // スタメン2ステップ入れ替え確定
+  // スタメン同士で「守備位置のみ」入れ替え可能か
+  const canConfirmPositionSwap = Boolean(
+    lineupSelA &&
+      lineupSelB &&
+      lineupSelA.source === 'ORDER' &&
+      lineupSelB.source === 'ORDER' &&
+      lineup[lineupSelA.orderIdx]?.position !== 'P' &&
+      lineup[lineupSelB.orderIdx]?.position !== 'P',
+  );
+
+  const handleConfirmPositionSwap = async () => {
+    if (
+      !lineupSelA ||
+      !lineupSelB ||
+      lineupSelA.source !== 'ORDER' ||
+      lineupSelB.source !== 'ORDER' ||
+      !canConfirmPositionSwap
+    ) {
+      return;
+    }
+    await swapLineupPositions(useDHView, lineupSelA.orderIdx, lineupSelB.orderIdx);
+    showToast('守備位置のみを入れ替えました（打順はそのまま）');
+    setLineupSelA(null);
+    setLineupSelB(null);
+  };
+
+  // スタメン2ステップ入れ替え確定（打順入替 または ベンチ選手交代）
   const canConfirmLineupSwap = (() => {
     if (!lineupSelA || !lineupSelB) return false;
     if (lineupSelA.source === 'BENCH' && lineupSelB.source === 'BENCH') return false;
@@ -554,17 +583,18 @@ export function RosterPage() {
             <section className="rounded-xl border-2 border-sky-500/50 bg-slate-900/95 p-2.5 shadow-lg">
               <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800 pb-2">
                 <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                  {(() => {
-                    const st = getPositionPlateStyle(activePlayer.primaryPosition);
-                    return (
-                      <span
-                        className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-sm font-black ${st.bg} ${st.border} ${st.text}`}
-                      >
-                        <span>{POSITION_LABELS[activePlayer.primaryPosition]}</span>
-                        <span>{activePlayer.name}</span>
+                  <PlayerNamePlate
+                    player={activePlayer}
+                    label={activePlayer.name}
+                    className="rounded-md px-2 py-0.5 text-sm"
+                    leading={
+                      <span className="rounded bg-slate-950/55 px-1 text-[10px] font-black text-white">
+                        {isOutfieldPosition(activePlayer.primaryPosition)
+                          ? '外'
+                          : POSITION_LABELS[activePlayer.primaryPosition]}
                       </span>
-                    );
-                  })()}
+                    }
+                  />
                   <ConditionFaceIcon condition={activePlayer.condition} size={19} />
                   <span className="text-[11px] font-bold text-slate-300 tabular-nums">
                     {activePlayer.rosterStatus === 'ICHI_GUN' ? '1軍' : '2軍'}・{activePlayer.age}歳・
@@ -822,7 +852,6 @@ export function RosterPage() {
 
             <div className="max-h-[calc(100dvh-310px)] min-h-[270px] divide-y divide-slate-800/70 overflow-y-auto">
               {listPlayers.map((p) => {
-                const st = getPositionPlateStyle(p.primaryPosition);
                 const shortName = getShortPlayerName(p.name, p.isForeign);
                 const isSelected = activePlayer?.id === p.id;
                 const handStr = `${p.throwHand === 'R' ? '右' : '左'}${
@@ -854,18 +883,18 @@ export function RosterPage() {
                         {p.rosterStatus === 'ICHI_GUN' ? '1' : '2'}
                       </span>
 
-                      <div
-                        className={`flex min-w-0 items-center justify-between gap-1 rounded border px-1.5 py-0.5 text-left ${st.bg} ${st.border}`}
-                      >
-                        <span className={`truncate text-xs font-black ${st.text}`}>
-                          {shortName}
-                        </span>
-                        {p.injuryDays > 0 && (
-                          <span className="shrink-0 rounded bg-red-600 px-0.5 text-[9px] font-black text-white">
-                            傷
-                          </span>
-                        )}
-                      </div>
+                      <PlayerNamePlate
+                        player={p}
+                        label={shortName}
+                        className="text-xs"
+                        trailing={
+                          p.injuryDays > 0 ? (
+                            <span className="shrink-0 rounded bg-red-600 px-0.5 text-[9px] font-black text-white">
+                              傷
+                            </span>
+                          ) : undefined
+                        }
+                      />
 
                       <div className="flex justify-center">
                         <ConditionFaceIcon condition={p.condition} size={17} />
@@ -925,16 +954,18 @@ export function RosterPage() {
                       {p.rosterStatus === 'ICHI_GUN' ? '1' : '2'}
                     </span>
 
-                    <div
-                      className={`flex min-w-0 items-center justify-between gap-1 rounded border px-1.5 py-0.5 text-left ${st.bg} ${st.border}`}
-                    >
-                      <span className={`truncate text-xs font-black ${st.text}`}>{shortName}</span>
-                      {p.injuryDays > 0 && (
-                        <span className="shrink-0 rounded bg-red-600 px-0.5 text-[9px] font-black text-white">
-                          傷
-                        </span>
-                      )}
-                    </div>
+                    <PlayerNamePlate
+                      player={p}
+                      label={shortName}
+                      className="text-xs"
+                      trailing={
+                        p.injuryDays > 0 ? (
+                          <span className="shrink-0 rounded bg-red-600 px-0.5 text-[9px] font-black text-white">
+                            傷
+                          </span>
+                        ) : undefined
+                      }
+                    />
 
                     <div className="flex justify-center">
                       <ConditionFaceIcon condition={p.condition} size={16} />
@@ -1036,20 +1067,30 @@ export function RosterPage() {
                     setLineupSelA(null);
                     setLineupSelB(null);
                   }}
-                  className="inline-flex h-7 items-center gap-0.5 rounded-md border border-slate-700 bg-slate-800 px-2 text-[10px] font-bold text-slate-300 hover:text-white"
+                  className="inline-flex h-7 items-center gap-0.5 rounded-md border border-slate-700 bg-slate-800 px-1.5 text-[10px] font-bold text-slate-300 hover:text-white"
                 >
                   <X className="h-3 w-3" />
                   解除
+                </button>
+              )}
+              {canConfirmPositionSwap && (
+                <button
+                  type="button"
+                  onClick={handleConfirmPositionSwap}
+                  className="inline-flex h-7 items-center gap-1 rounded-md bg-sky-500 px-2 text-[11px] font-black text-slate-950 shadow transition hover:bg-sky-400"
+                >
+                  <Repeat className="h-3 w-3" />
+                  守備入替
                 </button>
               )}
               <button
                 type="button"
                 disabled={!canConfirmLineupSwap}
                 onClick={handleConfirmLineupSwap}
-                className="inline-flex h-7 items-center gap-1 rounded-md bg-emerald-500 px-2.5 text-[11px] font-black text-slate-950 shadow transition hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
+                className="inline-flex h-7 items-center gap-1 rounded-md bg-emerald-500 px-2 text-[11px] font-black text-slate-950 shadow transition hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
               >
                 <ArrowLeftRight className="h-3 w-3" />
-                入れ替え決定
+                {canConfirmPositionSwap ? '打順入替' : '選手交代'}
               </button>
             </div>
           </div>
@@ -1068,6 +1109,7 @@ export function RosterPage() {
                   const shortName = getShortPlayerName(p.name, p.isForeign);
                   const isA = lineupSelA?.playerId === p.id;
                   const isB = lineupSelB?.playerId === p.id;
+                  const hasPosFit = getEffectivePositionFit(p, slot.position) > 0;
                   return (
                     <button
                       key={`${slot.order}_${slot.playerId}`}
@@ -1093,16 +1135,19 @@ export function RosterPage() {
                       <span className="flex justify-center">
                         <PowerproRankLetter value={calcPlayerOverall(p)} />
                       </span>
+                      <PlayerNamePlate
+                        player={p}
+                        label={shortName}
+                        className="px-1 py-[1px] text-[11px]"
+                        trailing={<ConditionFaceIcon condition={p.condition} size={13} />}
+                      />
                       <span
-                        className={`flex min-w-0 items-center justify-between gap-0.5 rounded border px-1 py-[1px] ${st.bg} ${st.border}`}
-                      >
-                        <span className={`truncate text-[11px] font-black ${st.text}`}>
-                          {shortName}
-                        </span>
-                        <ConditionFaceIcon condition={p.condition} size={13} />
-                      </span>
-                      <span
-                        className={`inline-flex h-[18px] w-[18px] items-center justify-center rounded text-[9px] font-black ${st.badgeBg}`}
+                        title={hasPosFit ? '守備適性あり' : '守備適性なし（サブ適性外）'}
+                        className={`inline-flex h-[18px] w-[18px] items-center justify-center rounded text-[9px] font-black ${
+                          hasPosFit
+                            ? st.badgeBg
+                            : 'bg-slate-800 text-red-300 ring-1 ring-red-500/80'
+                        }`}
                       >
                         {POSITION_LABELS[slot.position]}
                       </span>
@@ -1140,18 +1185,18 @@ export function RosterPage() {
                       <span className="flex justify-center">
                         <PowerproRankLetter value={calcPlayerOverall(p)} />
                       </span>
-                      <span
-                        className={`flex min-w-0 items-center justify-between gap-0.5 rounded border px-1 py-[1px] ${st.bg} ${st.border}`}
-                      >
-                        <span className={`truncate text-[11px] font-black ${st.text}`}>
-                          {shortName}
-                        </span>
-                        <ConditionFaceIcon condition={p.condition} size={13} />
-                      </span>
+                      <PlayerNamePlate
+                        player={p}
+                        label={shortName}
+                        className="px-1 py-[1px] text-[11px]"
+                        trailing={<ConditionFaceIcon condition={p.condition} size={13} />}
+                      />
                       <span
                         className={`inline-flex h-[18px] w-[18px] items-center justify-center rounded text-[9px] font-black ${st.badgeBg}`}
                       >
-                        {POSITION_LABELS[p.primaryPosition]}
+                        {isOutfieldPosition(p.primaryPosition)
+                          ? '外'
+                          : POSITION_LABELS[p.primaryPosition]}
                       </span>
                     </button>
                   );

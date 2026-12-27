@@ -168,25 +168,41 @@ function generatePitcherAbilities(
   };
 }
 
-/** 複数ポジション適性マップを作成 */
+/** 複数ポジション適性マップを作成（外野はLF/CF/RF統一で「外」適性として付与） */
 function createPositionFit(rng: PRNG, primary: Position): Partial<Record<Position, number>> {
-  const fit: Partial<Record<Position, number>> = { [primary]: 100 };
+  const fit: Partial<Record<Position, number>> =
+    primary === 'LF' || primary === 'CF' || primary === 'RF'
+      ? { LF: 100, CF: 100, RF: 100 }
+      : { [primary]: 100 };
   if (primary === 'P') return fit;
 
-  const secondaryMap: Record<Exclude<Position, 'P'>, Position[]> = {
-    C: ['1B'],
-    '1B': ['3B', 'LF', 'RF'],
-    '2B': ['SS', '3B'],
-    '3B': ['1B', '2B', 'LF'],
-    SS: ['2B', '3B'],
-    LF: ['RF', 'CF', '1B'],
-    CF: ['LF', 'RF'],
-    RF: ['LF', 'CF', '1B'],
+  const grantOutfield = (val: number) => {
+    fit.LF = Math.max(fit.LF ?? 0, val);
+    fit.CF = Math.max(fit.CF ?? 0, val);
+    fit.RF = Math.max(fit.RF ?? 0, val);
   };
+
+  const secondaryMap: Record<Exclude<Position, 'P'>, Array<Exclude<Position, 'P'> | 'OF'>> = {
+    C: ['1B', 'OF'],
+    '1B': ['3B', 'OF', 'C'],
+    '2B': ['SS', '3B', 'OF'],
+    '3B': ['1B', '2B', 'OF'],
+    SS: ['2B', '3B', 'OF'],
+    LF: ['1B', '3B', 'C'],
+    CF: ['2B', 'SS', '1B'],
+    RF: ['1B', '3B', '2B'],
+  };
+
   const candidates = secondaryMap[primary];
-  for (const pos of candidates) {
-    if (rng.chance(0.42)) {
-      fit[pos] = rng.int(55, 85);
+  for (const cand of candidates) {
+    const prob = cand === 'C' ? 0.14 : 0.34;
+    if (rng.chance(prob)) {
+      const val = rng.int(55, 85);
+      if (cand === 'OF') {
+        grantOutfield(val);
+      } else {
+        fit[cand] = val;
+      }
     }
   }
   return fit;

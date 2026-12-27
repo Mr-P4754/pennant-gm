@@ -12,6 +12,8 @@ import {
   formatEra,
   formatInnings,
   formatMoney,
+  getConsolidatedPositionFits,
+  isOutfieldPosition,
   POSITION_LABELS,
 } from '../../engine/rank';
 import type { Player, TrainingFocus } from '../../types/player';
@@ -22,6 +24,7 @@ import {
   FieldingPositionMap,
   getPositionPlateStyle,
   PitchArsenalChart,
+  PlayerNamePlate,
   PowerproRankLetter,
   PowerproRankValue,
   TrajectoryArrow,
@@ -124,22 +127,24 @@ export function PowerproAbilitySheet({
         </div>
       </div>
 
-      {/* 選手ヘッダー帯（詳細画面なのでフルネーム表示） */}
+      {/* 選手ヘッダー帯（詳細画面なのでフルネーム＋最大3色ネームプレート表示） */}
       <div className="border-b border-slate-800 bg-slate-900/95 px-3 py-2.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-1.5">
-            <div
-              className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 ${posStyle.bg} ${posStyle.border}`}
-            >
-              <span
-                className={`inline-flex h-5 w-5 items-center justify-center rounded text-[11px] font-black ${posStyle.badgeBg}`}
-              >
-                {POSITION_LABELS[player.primaryPosition]}
-              </span>
-              <span className={`text-sm font-black sm:text-base ${posStyle.text}`}>
-                {player.name}
-              </span>
-            </div>
+            <PlayerNamePlate
+              player={player}
+              label={player.name}
+              className="rounded-lg px-2.5 py-1 text-sm sm:text-base"
+              leading={
+                <span
+                  className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[11px] font-black ${posStyle.badgeBg}`}
+                >
+                  {isOutfieldPosition(player.primaryPosition)
+                    ? '外'
+                    : POSITION_LABELS[player.primaryPosition]}
+                </span>
+              }
+            />
             <span className="rounded border border-slate-700 bg-slate-950 px-1.5 py-0.5 text-xs font-black tabular-nums text-white">
               #{player.uniformNumber}
             </span>
@@ -316,20 +321,22 @@ export function PowerproAbilitySheet({
                   <span className="text-slate-400 tabular-nums">疲労 {player.fatigue}%</span>
                 </div>
                 <div className="flex flex-wrap gap-1">
-                  {Object.entries(player.positionFit).map(([pos, fit]) => {
-                    const st = getPositionPlateStyle(pos as Player['primaryPosition']);
+                  {getConsolidatedPositionFits(player).map((item) => {
+                    const st = getPositionPlateStyle(
+                      item.key === 'OF' ? 'CF' : (item.key as Player['primaryPosition']),
+                    );
                     return (
                       <span
-                        key={pos}
+                        key={item.key}
                         className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-black ${st.bg} ${st.border} ${st.text}`}
                       >
-                        {POSITION_LABELS[pos]} {fit}
+                        {item.label} {item.fit}
                       </span>
                     );
                   })}
                 </div>
                 <p className="text-[10px] text-slate-500">
-                  金枠がメインポジション・各バッジは守備力×適性の実効ランク
+                  外野は「外」共通適性・金枠がメイン守備位置
                 </p>
               </div>
             </div>

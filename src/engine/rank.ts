@@ -135,6 +135,108 @@ export function getShortPlayerName(name: string, isForeign = false): string {
   return trimmed;
 }
 
+/** 外野ポジション判定 */
+export function isOutfieldPosition(pos: string): boolean {
+  return pos === 'LF' || pos === 'CF' || pos === 'RF';
+}
+
+/**
+ * 選手の特定ポジションでの実効守備適性（0〜100）を返す。
+ * 外野（LF/CF/RF）はパワプロ準拠で1つの「外」適性として統一評価する（既存セーブとも完全互換）。
+ */
+export function getEffectivePositionFit(player: Player, pos: string): number {
+  if (pos === 'DH') return 100;
+  if (isOutfieldPosition(pos)) {
+    return Math.max(
+      player.positionFit.LF ?? 0,
+      player.positionFit.CF ?? 0,
+      player.positionFit.RF ?? 0,
+    );
+  }
+  return player.positionFit[pos as keyof typeof player.positionFit] ?? 0;
+}
+
+/** 守備位置区分（パワプロ4色グループ） */
+export type PositionColorGroup = 'P' | 'C' | 'IF' | 'OF';
+
+export function toPositionColorGroup(pos: string): PositionColorGroup {
+  if (pos === 'P') return 'P';
+  if (pos === 'C') return 'C';
+  if (isOutfieldPosition(pos)) return 'OF';
+  return 'IF';
+}
+
+/**
+ * パワプロ風マルチカラーネームプレート用に、選手が適性を持つポジション区分を
+ * 「メイン区分を先頭にして最大3色」で返す。
+ */
+export function getPlayerColorGroups(player: Player): PositionColorGroup[] {
+  const mainGroup = toPositionColorGroup(player.primaryPosition);
+  const groups: PositionColorGroup[] = [mainGroup];
+
+  // 適性値が高いサブポジション順に別区分を追加（最大3色）
+  const entries = (Object.entries(player.positionFit) as Array<[string, number]>)
+    .filter(([, fit]) => typeof fit === 'number' && fit > 0)
+    .sort((a, b) => b[1] - a[1]);
+
+  for (const [pos] of entries) {
+    const g = toPositionColorGroup(pos);
+    if (!groups.includes(g)) {
+      groups.push(g);
+      if (groups.length >= 3) break;
+    }
+  }
+  return groups;
+}
+
+/**
+ * 能力シート・一覧向けに統合した守備適性リスト（外野は「外」1つに統合）を返す。
+ */
+export function getConsolidatedPositionFits(
+  player: Player,
+): Array<{ key: string; label: string; group: PositionColorGroup; fit: number; isPrimary: boolean }> {
+  const result: Array<{
+    key: string;
+    label: string;
+    group: PositionColorGroup;
+    fit: number;
+    isPrimary: boolean;
+  }> = [];
+
+  const nonOfOrder = ['P', 'C', '1B', '2B', '3B', 'SS'] as const;
+  for (const pos of nonOfOrder) {
+    const fit = player.positionFit[pos] ?? 0;
+    if (fit > 0) {
+      result.push({
+        key: pos,
+        label: POSITION_LABELS[pos],
+        group: toPositionColorGroup(pos),
+        fit,
+        isPrimary: player.primaryPosition === pos,
+      });
+    }
+  }
+
+  const ofFit = getEffectivePositionFit(player, 'CF');
+  if (ofFit > 0) {
+    result.push({
+      key: 'OF',
+      label: '外',
+      group: 'OF',
+      fit: ofFit,
+      isPrimary: isOutfieldPosition(player.primaryPosition),
+    });
+  }
+
+  // メインポジションを先頭、以降は適性値降順
+  result.sort((a, b) => {
+    if (a.isPrimary !== b.isPrimary) return a.isPrimary ? -1 : 1;
+    return b.fit - a.fit;
+  });
+
+  return result;
+}
+
 /** ポジション日本語短縮表記 */
 export const POSITION_LABELS: Record<string, string> = {
   P: '投',
