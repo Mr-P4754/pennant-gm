@@ -1,5 +1,5 @@
 import { useMemo, useState } from 'react';
-import { ArrowDownUp, ArrowUpDown, Eye, Sparkles } from 'lucide-react';
+import { ArrowDownUp, ArrowLeftRight, ArrowUpDown, Eye, Sparkles, X } from 'lucide-react';
 import { getTeamPlayers } from '../engine/aiManager';
 import { TRAINING_FOCUS_LABELS } from '../engine/growth';
 import {
@@ -14,6 +14,7 @@ import { useUIStore } from '../store/useUIStore';
 import type { Player, Position, TrainingFocus } from '../types/player';
 import {
   ConditionFaceIcon,
+  FieldingPositionMap,
   getDirectionalPitchLevels,
   getPositionPlateStyle,
   PitchArsenalChart,
@@ -35,6 +36,14 @@ type SortKey =
   | 'FIELDING'
   | 'AGE'
   | 'CONDITION';
+
+type LineupSelection =
+  | { source: 'ORDER'; orderIdx: number; playerId: string }
+  | { source: 'BENCH'; playerId: string };
+
+type PitcherSelection =
+  | { source: 'ROTATION'; rotIdx: number; playerId: string }
+  | { source: 'BULLPEN'; playerId: string };
 
 const BATTER_FOCUSES: TrainingFocus[] = ['BALANCED', 'CONTACT', 'POWER', 'SPEED', 'FIELDING'];
 const PITCHER_FOCUSES: TrainingFocus[] = ['BALANCED', 'VELOCITY', 'CONTROL', 'STAMINA', 'BREAKING'];
@@ -59,6 +68,227 @@ function matchesCategory(pos: Position, cat: CategoryTab): boolean {
   return pos === 'LF' || pos === 'CF' || pos === 'RF';
 }
 
+/** スタメン画面用：横並び2カード比較の正方形寄りコンパクト野手カード */
+function BatterCompareCard({
+  player,
+  slotLabel,
+  accent,
+  emptyHint,
+  onOpenDetail,
+}: {
+  player: Player | null;
+  slotLabel: string;
+  accent: 'amber' | 'sky';
+  emptyHint: string;
+  onOpenDetail: (id: string) => void;
+}) {
+  const borderCls =
+    accent === 'amber'
+      ? 'border-amber-400/75 bg-slate-900/95'
+      : 'border-sky-400/75 bg-slate-900/95';
+  const badgeCls =
+    accent === 'amber' ? 'bg-amber-400 text-slate-950' : 'bg-sky-400 text-slate-950';
+
+  if (!player) {
+    return (
+      <div
+        className={`flex min-h-[162px] flex-col items-center justify-center rounded-xl border border-dashed p-3 text-center ${
+          accent === 'amber' ? 'border-amber-500/40 bg-slate-900/50' : 'border-sky-500/40 bg-slate-900/50'
+        }`}
+      >
+        <span className={`rounded px-1.5 py-0.5 text-[10px] font-black ${badgeCls}`}>
+          {slotLabel}
+        </span>
+        <p className="mt-2 text-[11px] font-semibold text-slate-400">{emptyHint}</p>
+      </div>
+    );
+  }
+
+  const st = getPositionPlateStyle(player.primaryPosition);
+  const shortName = getShortPlayerName(player.name, player.isForeign);
+  const sb = player.seasonStats.batting;
+  const handStr = `${player.throwHand === 'R' ? '右' : '左'}投${
+    player.batHand === 'R' ? '右' : player.batHand === 'L' ? '左' : '両'
+  }打`;
+
+  return (
+    <div className={`rounded-xl border-2 p-2 shadow-lg ${borderCls}`}>
+      {/* ヘッダー：枠ラベル＋名前プレート＋顔＋詳細 */}
+      <div className="flex items-center justify-between gap-1 border-b border-slate-800 pb-1.5">
+        <div className="flex min-w-0 items-center gap-1">
+          <span className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-black ${badgeCls}`}>
+            {slotLabel}
+          </span>
+          <span
+            className={`truncate rounded border px-1.5 py-0.5 text-xs font-black ${st.bg} ${st.border} ${st.text}`}
+          >
+            {shortName}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <ConditionFaceIcon condition={player.condition} size={17} />
+          <button
+            type="button"
+            aria-label={`${player.name}の詳細`}
+            onClick={() => onOpenDetail(player.id)}
+            className="inline-flex h-6 w-6 items-center justify-center rounded bg-slate-800 text-sky-300 hover:bg-slate-700"
+          >
+            <Eye className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* 本体：左＝基礎能力6種 / 右＝弾道・成績・守備適性ミニ球場マップ */}
+      <div className="mt-1.5 grid grid-cols-[minmax(0,1fr)_78px] items-start gap-1.5 tabular-nums">
+        <div className="space-y-0.5 text-[11px]">
+          <div className="text-[9px] font-bold text-slate-400">
+            {handStr} #{player.uniformNumber}
+          </div>
+          {[
+            { label: 'ミ', val: player.batter.contact },
+            { label: 'パ', val: player.batter.power },
+            { label: '走', val: player.batter.speed },
+            { label: '肩', val: player.batter.arm },
+            { label: '守', val: player.batter.fielding },
+            { label: '捕', val: player.batter.catching },
+          ].map((row) => (
+            <div
+              key={row.label}
+              className="flex items-center justify-between rounded bg-slate-950/75 px-1.5 py-0.5"
+            >
+              <span className="text-[10px] font-bold text-slate-400">{row.label}</span>
+              <PowerproRankValue value={row.val} compact />
+            </div>
+          ))}
+        </div>
+
+        <div className="flex flex-col items-center gap-1">
+          <div className="flex w-full items-center justify-between rounded bg-slate-950/75 px-1.5 py-0.5">
+            <span className="text-[9px] font-bold text-slate-400">弾</span>
+            <TrajectoryArrow level={player.batter.trajectory} />
+          </div>
+          <div className="w-full rounded bg-slate-950/75 px-1.5 py-1 text-[10px] leading-tight text-slate-300">
+            <div className="flex justify-between">
+              <span className="text-slate-500">率</span>
+              <strong className="text-emerald-300">{formatAvg(sb.hits, sb.ab)}</strong>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">本</span>
+              <strong className="text-amber-300">{sb.hr}</strong>
+            </div>
+            <div className="flex justify-between">
+              <span className="text-slate-500">点</span>
+              <strong className="text-white">{sb.rbi}</strong>
+            </div>
+          </div>
+          {/* パワプロ風 守備適性ミニ球場マップ */}
+          <FieldingPositionMap player={player} size="sm" />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** 投手起用画面用：横並び2カード比較の正方形寄りコンパクト投手カード */
+function PitcherCompareCard({
+  player,
+  slotLabel,
+  accent,
+  emptyHint,
+  onOpenDetail,
+}: {
+  player: Player | null;
+  slotLabel: string;
+  accent: 'amber' | 'sky';
+  emptyHint: string;
+  onOpenDetail: (id: string) => void;
+}) {
+  const borderCls =
+    accent === 'amber'
+      ? 'border-amber-400/75 bg-slate-900/95'
+      : 'border-sky-400/75 bg-slate-900/95';
+  const badgeCls =
+    accent === 'amber' ? 'bg-amber-400 text-slate-950' : 'bg-sky-400 text-slate-950';
+
+  if (!player || !player.pitcher) {
+    return (
+      <div
+        className={`flex min-h-[186px] flex-col items-center justify-center rounded-xl border border-dashed p-3 text-center ${
+          accent === 'amber' ? 'border-amber-500/40 bg-slate-900/50' : 'border-sky-500/40 bg-slate-900/50'
+        }`}
+      >
+        <span className={`rounded px-1.5 py-0.5 text-[10px] font-black ${badgeCls}`}>
+          {slotLabel}
+        </span>
+        <p className="mt-2 text-[11px] font-semibold text-slate-400">{emptyHint}</p>
+      </div>
+    );
+  }
+
+  const shortName = getShortPlayerName(player.name, player.isForeign);
+  const sp = player.seasonStats.pitching;
+
+  return (
+    <div className={`rounded-xl border-2 p-2 shadow-lg ${borderCls}`}>
+      <div className="flex items-center justify-between gap-1 border-b border-slate-800 pb-1.5">
+        <div className="flex min-w-0 items-center gap-1">
+          <span className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-black ${badgeCls}`}>
+            {slotLabel}
+          </span>
+          <span className="truncate rounded border border-rose-400/60 bg-rose-500/30 px-1.5 py-0.5 text-xs font-black text-rose-100">
+            {shortName}
+          </span>
+        </div>
+        <div className="flex shrink-0 items-center gap-1">
+          <ConditionFaceIcon condition={player.condition} size={17} />
+          <button
+            type="button"
+            aria-label={`${player.name}の詳細`}
+            onClick={() => onOpenDetail(player.id)}
+            className="inline-flex h-6 w-6 items-center justify-center rounded bg-slate-800 text-sky-300 hover:bg-slate-700"
+          >
+            <Eye className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      </div>
+
+      {/* 球速・コン・スタ・成績 */}
+      <div className="mt-1.5 grid grid-cols-3 gap-1 text-center tabular-nums">
+        <div className="rounded bg-slate-950/80 py-1">
+          <div className="text-[8px] text-slate-400">球速</div>
+          <div className="text-xs font-black text-white">{player.pitcher.velocity}</div>
+        </div>
+        <div className="rounded bg-slate-950/80 py-1">
+          <div className="text-[8px] text-slate-400">コン</div>
+          <PowerproRankValue value={player.pitcher.control} compact />
+        </div>
+        <div className="rounded bg-slate-950/80 py-1">
+          <div className="text-[8px] text-slate-400">スタ</div>
+          <PowerproRankValue value={player.pitcher.stamina} compact />
+        </div>
+      </div>
+
+      <div className="mt-1 flex items-center justify-between rounded bg-slate-950/65 px-1.5 py-0.5 text-[10px] tabular-nums text-slate-300">
+        <span>
+          防 <strong className="text-emerald-300">{formatEra(sp.earnedRuns, sp.outsPitched)}</strong>
+        </span>
+        <span>
+          {sp.wins}勝{sp.losses}敗
+        </span>
+        <span>疲{player.fatigue}%</span>
+      </div>
+
+      <div className="mt-1 rounded-lg border border-slate-800 bg-slate-950/80 p-0.5">
+        <PitchArsenalChart
+          pitches={player.pitcher.pitches}
+          throwHand={player.throwHand}
+          compact
+        />
+      </div>
+    </div>
+  );
+}
+
 export function RosterPage() {
   const {
     game,
@@ -79,10 +309,13 @@ export function RosterPage() {
   const [selectedPlayerId, setSelectedPlayerId] = useState<string | null>(null);
 
   const [useDHView, setUseDHView] = useState<boolean>(false);
-  const [selectedOrderIdx, setSelectedOrderIdx] = useState<number | null>(null);
-  const [previewLineupPlayerId, setPreviewLineupPlayerId] = useState<string | null>(null);
-  const [selectedRotIdx, setSelectedRotIdx] = useState<number | null>(null);
-  const [previewPitcherId, setPreviewPitcherId] = useState<string | null>(null);
+  // スタメン2ステップ選択（A＝入替元/左カード、B＝比較先/右カード）
+  const [lineupSelA, setLineupSelA] = useState<LineupSelection | null>(null);
+  const [lineupSelB, setLineupSelB] = useState<LineupSelection | null>(null);
+
+  // 投手起用2ステップ選択（A＝左カード、B＝右カード）
+  const [pitchSelA, setPitchSelA] = useState<PitcherSelection | null>(null);
+  const [pitchSelB, setPitchSelB] = useState<PitcherSelection | null>(null);
 
   const userTeam = game ? game.teams[game.userTeamId] : null;
 
@@ -133,7 +366,6 @@ export function RosterPage() {
     return allTeamPlayers.filter((p) => arr.includes(p.primaryPosition)).length;
   };
 
-  // 能力一覧タブの選択中選手
   const activePlayer: Player | null =
     (selectedPlayerId ? listPlayers.find((p) => p.id === selectedPlayerId) ?? null : null) ??
     listPlayers[0] ??
@@ -141,7 +373,7 @@ export function RosterPage() {
 
   const isPitcherList = category === 'P';
 
-  // スタメンタブ関連
+  // スタメン関連
   const lineup = useDHView ? userTeam.lineupDH : userTeam.lineupNoDH;
   const ichiGunBatters = allTeamPlayers
     .filter((p) => p.primaryPosition !== 'P' && p.rosterStatus === 'ICHI_GUN')
@@ -149,62 +381,105 @@ export function RosterPage() {
   const lineupPlayerIds = new Set(lineup.map((s) => s.playerId));
   const benchBatters = ichiGunBatters.filter((p) => !lineupPlayerIds.has(p.id));
 
-  const activeLineupPlayer: Player | null =
-    (previewLineupPlayerId ? game.players[previewLineupPlayerId] ?? null : null) ??
-    (lineup[0] ? game.players[lineup[0].playerId] ?? null : null) ??
-    null;
+  const lineupPlayerA = lineupSelA ? game.players[lineupSelA.playerId] ?? null : null;
+  const lineupPlayerB = lineupSelB ? game.players[lineupSelB.playerId] ?? null : null;
 
-  // 投手起用タブの選択中投手
-  const activePitcherPreview: Player | null =
-    (previewPitcherId && game.players[previewPitcherId]?.pitcher
-      ? game.players[previewPitcherId]
-      : null) ??
-    (userTeam.rotation[0] ? game.players[userTeam.rotation[0]] : null) ??
-    allTeamPlayers.find((p) => p.pitcher) ??
-    null;
-
-  const handleTapOrderSlot = async (idx: number, playerId: string) => {
-    setPreviewLineupPlayerId(playerId);
-    if (selectedOrderIdx === null) {
-      setSelectedOrderIdx(idx);
+  // スタメン選択ハンドラ（即入替せず、A→Bへ比較セット）
+  const handleSelectLineupTarget = (target: LineupSelection) => {
+    if (!lineupSelA) {
+      setLineupSelA(target);
       return;
     }
-    if (selectedOrderIdx === idx) {
-      setSelectedOrderIdx(null);
+    if (lineupSelA.playerId === target.playerId) {
+      setLineupSelA(null);
+      setLineupSelB(null);
       return;
     }
-    await swapLineupOrder(useDHView, selectedOrderIdx, idx);
-    setSelectedOrderIdx(null);
-    showToast('打順を入れ替えました');
+    if (lineupSelB?.playerId === target.playerId) {
+      setLineupSelB(null);
+      return;
+    }
+    setLineupSelB(target);
   };
 
-  const handleTapBenchBatter = async (playerId: string) => {
-    setPreviewLineupPlayerId(playerId);
-    if (selectedOrderIdx === null) {
-      return;
+  // スタメン2ステップ入れ替え確定
+  const canConfirmLineupSwap = (() => {
+    if (!lineupSelA || !lineupSelB) return false;
+    if (lineupSelA.source === 'BENCH' && lineupSelB.source === 'BENCH') return false;
+    if (
+      lineupSelA.source === 'ORDER' &&
+      lineupSelB.source === 'BENCH' &&
+      lineup[lineupSelA.orderIdx]?.position === 'P'
+    ) {
+      return false;
     }
-    if (lineup[selectedOrderIdx]?.position === 'P') {
-      showToast('投手打順には野手を入れられません（DHありで変更してください）');
-      return;
+    if (
+      lineupSelB.source === 'ORDER' &&
+      lineupSelA.source === 'BENCH' &&
+      lineup[lineupSelB.orderIdx]?.position === 'P'
+    ) {
+      return false;
     }
-    await replaceLineupPlayer(useDHView, selectedOrderIdx, playerId);
-    setSelectedOrderIdx(null);
-    showToast('スタメン選手を入れ替えました');
+    return true;
+  })();
+
+  const handleConfirmLineupSwap = async () => {
+    if (!lineupSelA || !lineupSelB || !canConfirmLineupSwap) return;
+    if (lineupSelA.source === 'ORDER' && lineupSelB.source === 'ORDER') {
+      await swapLineupOrder(useDHView, lineupSelA.orderIdx, lineupSelB.orderIdx);
+      showToast('打順を入れ替えました');
+    } else if (lineupSelA.source === 'ORDER' && lineupSelB.source === 'BENCH') {
+      await replaceLineupPlayer(useDHView, lineupSelA.orderIdx, lineupSelB.playerId);
+      showToast('スタメン選手を交代しました');
+    } else if (lineupSelA.source === 'BENCH' && lineupSelB.source === 'ORDER') {
+      await replaceLineupPlayer(useDHView, lineupSelB.orderIdx, lineupSelA.playerId);
+      showToast('スタメン選手を交代しました');
+    }
+    setLineupSelA(null);
+    setLineupSelB(null);
   };
 
-  const handleTapRotationSlot = async (idx: number, pitcherId: string) => {
-    setPreviewPitcherId(pitcherId);
-    if (selectedRotIdx === null) {
-      setSelectedRotIdx(idx);
+  // 投手起用選択ハンドラ（即入替せず、A→Bへ比較セット）
+  const pitcherPlayerA = pitchSelA ? game.players[pitchSelA.playerId] ?? null : null;
+  const pitcherPlayerB = pitchSelB ? game.players[pitchSelB.playerId] ?? null : null;
+
+  const handleSelectPitcherTarget = (target: PitcherSelection) => {
+    if (!pitchSelA) {
+      setPitchSelA(target);
       return;
     }
-    if (selectedRotIdx === idx) {
-      setSelectedRotIdx(null);
+    if (pitchSelA.playerId === target.playerId) {
+      setPitchSelA(null);
+      setPitchSelB(null);
       return;
     }
-    await swapRotationOrder(selectedRotIdx, idx);
-    setSelectedRotIdx(null);
-    showToast('先発ローテーション順を変更しました');
+    if (pitchSelB?.playerId === target.playerId) {
+      setPitchSelB(null);
+      return;
+    }
+    setPitchSelB(target);
+  };
+
+  const canConfirmRotationSwap = Boolean(
+    pitchSelA &&
+      pitchSelB &&
+      pitchSelA.source === 'ROTATION' &&
+      pitchSelB.source === 'ROTATION',
+  );
+
+  const handleConfirmRotationSwap = async () => {
+    if (
+      !pitchSelA ||
+      !pitchSelB ||
+      pitchSelA.source !== 'ROTATION' ||
+      pitchSelB.source !== 'ROTATION'
+    ) {
+      return;
+    }
+    await swapRotationOrder(pitchSelA.rotIdx, pitchSelB.rotIdx);
+    showToast('先発ローテーション順を入れ替えました');
+    setPitchSelA(null);
+    setPitchSelB(null);
   };
 
   const handleSwitchCategory = (nextCat: CategoryTab) => {
@@ -228,8 +503,10 @@ export function RosterPage() {
               type="button"
               onClick={() => {
                 setTab(t.id);
-                setSelectedOrderIdx(null);
-                setSelectedRotIdx(null);
+                setLineupSelA(null);
+                setLineupSelB(null);
+                setPitchSelA(null);
+                setPitchSelB(null);
               }}
               className={`min-h-[34px] rounded-lg px-3 py-1 text-xs font-black transition ${
                 tab === t.id
@@ -255,8 +532,10 @@ export function RosterPage() {
             type="button"
             onClick={async () => {
               await autoArrangeUserTeam();
-              setSelectedOrderIdx(null);
-              setSelectedRotIdx(null);
+              setLineupSelA(null);
+              setLineupSelB(null);
+              setPitchSelA(null);
+              setPitchSelB(null);
               showToast('ベストオーダー・ローテを自動編成しました');
             }}
             className="inline-flex min-h-[34px] items-center gap-1 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-xs font-bold text-emerald-200 hover:bg-emerald-500/25"
@@ -268,11 +547,10 @@ export function RosterPage() {
       </div>
 
       {/* ========================================================================
-          タブ1: パワプロ式「能力一覧・練習」（名字のみ表記で枠スッキリ！）
+          タブ1: パワプロ式「能力一覧・練習」
          ======================================================================== */}
       {tab === 'LIST' && (
         <div className="space-y-2">
-          {/* 上部固定：選択中選手の「現在の能力」バー */}
           {activePlayer && (
             <section className="rounded-xl border-2 border-sky-500/50 bg-slate-900/95 p-2.5 shadow-lg">
               <div className="flex flex-wrap items-center justify-between gap-1.5 border-b border-slate-800 pb-2">
@@ -380,26 +658,31 @@ export function RosterPage() {
                     );
                   })()
                 ) : (
-                  <div className="grid grid-cols-7 gap-1 text-center">
-                    <div className="rounded bg-slate-950/80 px-0.5 py-1">
-                      <div className="text-[9px] text-slate-400">弾道</div>
-                      <div className="flex justify-center">
-                        <TrajectoryArrow level={activePlayer.batter.trajectory} />
+                  <div className="flex items-center gap-2">
+                    <div className="grid flex-1 grid-cols-7 gap-1 text-center">
+                      <div className="rounded bg-slate-950/80 px-0.5 py-1">
+                        <div className="text-[9px] text-slate-400">弾道</div>
+                        <div className="flex justify-center">
+                          <TrajectoryArrow level={activePlayer.batter.trajectory} />
+                        </div>
                       </div>
+                      {[
+                        { label: 'ミート', val: activePlayer.batter.contact },
+                        { label: 'パワー', val: activePlayer.batter.power },
+                        { label: '走力', val: activePlayer.batter.speed },
+                        { label: '肩力', val: activePlayer.batter.arm },
+                        { label: '守備', val: activePlayer.batter.fielding },
+                        { label: '捕球', val: activePlayer.batter.catching },
+                      ].map((s) => (
+                        <div key={s.label} className="rounded bg-slate-950/80 px-0.5 py-1">
+                          <div className="text-[9px] text-slate-400">{s.label}</div>
+                          <PowerproRankValue value={s.val} compact />
+                        </div>
+                      ))}
                     </div>
-                    {[
-                      { label: 'ミート', val: activePlayer.batter.contact },
-                      { label: 'パワー', val: activePlayer.batter.power },
-                      { label: '走力', val: activePlayer.batter.speed },
-                      { label: '肩力', val: activePlayer.batter.arm },
-                      { label: '守備', val: activePlayer.batter.fielding },
-                      { label: '捕球', val: activePlayer.batter.catching },
-                    ].map((s) => (
-                      <div key={s.label} className="rounded bg-slate-950/80 px-0.5 py-1">
-                        <div className="text-[9px] text-slate-400">{s.label}</div>
-                        <PowerproRankValue value={s.val} compact />
-                      </div>
-                    ))}
+                    <div className="hidden sm:block">
+                      <FieldingPositionMap player={activePlayer} size="sm" />
+                    </div>
                   </div>
                 )}
               </div>
@@ -503,7 +786,6 @@ export function RosterPage() {
             </div>
           </div>
 
-          {/* 高密度1行一覧（名字のみ表示で余裕たっぷり・横スクロール完全ゼロ） */}
           <section className="overflow-hidden rounded-xl border-2 border-slate-700/90 bg-slate-900/90 shadow-lg">
             {isPitcherList ? (
               <div className="grid grid-cols-[18px_minmax(0,1fr)_22px_36px_24px_24px_56px_48px] items-center gap-1 border-b border-slate-800 bg-slate-950/90 px-2 py-1.5 text-center text-[10px] font-bold text-slate-400 sm:grid-cols-[24px_minmax(0,1.2fr)_24px_34px_42px_28px_28px_22px_22px_22px_22px_22px_72px]">
@@ -683,121 +965,102 @@ export function RosterPage() {
       )}
 
       {/* ========================================================================
-          タブ2: スタメン（パワプロアプリ画像2枚目スタイル：上部能力カード＋左右2ペイン）
+          タブ2: スタメン（横並び2カード能力比較 ＋ 2ステップ入れ替え決定）
          ======================================================================== */}
       {tab === 'LINEUP' && (
-        <div className="space-y-2.5">
-          {/* 上部：選択中選手のパワプロアプリ風コンパクト能力カード */}
-          {activeLineupPlayer && (
-            <section className="rounded-xl border-2 border-sky-500/50 bg-slate-900/95 p-2.5 shadow-lg">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <div className="flex items-center gap-1.5">
-                  {(() => {
-                    const st = getPositionPlateStyle(activeLineupPlayer.primaryPosition);
-                    return (
-                      <span
-                        className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-sm font-black ${st.bg} ${st.border} ${st.text}`}
-                      >
-                        <span>{POSITION_LABELS[activeLineupPlayer.primaryPosition]}</span>
-                        <span>{activeLineupPlayer.name}</span>
-                      </span>
-                    );
-                  })()}
-                  <ConditionFaceIcon condition={activeLineupPlayer.condition} size={20} />
-                  <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-300">
-                    {activeLineupPlayer.throwHand === 'R' ? '右' : '左'}
-                    {activeLineupPlayer.batHand === 'R'
-                      ? '右'
-                      : activeLineupPlayer.batHand === 'L'
-                        ? '左'
-                        : '両'}
-                  </span>
-                  <span className="text-[11px] font-bold text-emerald-300 tabular-nums">
-                    {formatAvg(
-                      activeLineupPlayer.seasonStats.batting.hits,
-                      activeLineupPlayer.seasonStats.batting.ab,
-                    )}{' '}
-                    {activeLineupPlayer.seasonStats.batting.hr}本
-                  </span>
-                </div>
-
-                <div className="flex items-center gap-1.5">
-                  <div className="flex rounded-lg bg-slate-950 p-0.5 ring-1 ring-slate-800">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setUseDHView(false);
-                        setSelectedOrderIdx(null);
-                      }}
-                      className={`rounded px-2 py-0.5 text-[11px] font-bold ${
-                        !useDHView ? 'bg-slate-700 text-white' : 'text-slate-400'
-                      }`}
-                    >
-                      DH無
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setUseDHView(true);
-                        setSelectedOrderIdx(null);
-                      }}
-                      className={`rounded px-2 py-0.5 text-[11px] font-bold ${
-                        useDHView ? 'bg-slate-700 text-white' : 'text-slate-400'
-                      }`}
-                    >
-                      DH有
-                    </button>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => openPlayerModal(activeLineupPlayer.id)}
-                    className="inline-flex h-7 items-center gap-1 rounded-lg bg-sky-500 px-2.5 text-[11px] font-black text-slate-950 hover:bg-sky-400"
-                  >
-                    <Eye className="h-3 w-3" />
-                    詳細
-                  </button>
-                </div>
-              </div>
-
-              {/* パワプロアプリ式 7列ミニ能力バー */}
-              <div className="mt-2 grid grid-cols-7 gap-1 text-center">
-                <div className="rounded-lg bg-slate-950/85 py-1">
-                  <div className="text-[9px] text-slate-400">弾道</div>
-                  <div className="flex justify-center">
-                    <TrajectoryArrow level={activeLineupPlayer.batter.trajectory} />
-                  </div>
-                </div>
-                {[
-                  { label: 'ミート', val: activeLineupPlayer.batter.contact },
-                  { label: 'パワー', val: activeLineupPlayer.batter.power },
-                  { label: '走力', val: activeLineupPlayer.batter.speed },
-                  { label: '肩力', val: activeLineupPlayer.batter.arm },
-                  { label: '守備', val: activeLineupPlayer.batter.fielding },
-                  { label: '捕球', val: activeLineupPlayer.batter.catching },
-                ].map((s) => (
-                  <div key={s.label} className="rounded-lg bg-slate-950/85 py-1">
-                    <div className="text-[9px] text-slate-400">{s.label}</div>
-                    <PowerproRankValue value={s.val} compact />
-                  </div>
-                ))}
-              </div>
-            </section>
-          )}
-
-          {/* 操作ヒント */}
-          <div className="px-1 text-[11px] text-slate-400">
-            {selectedOrderIdx !== null ? (
-              <span className="font-bold text-amber-300">
-                {selectedOrderIdx + 1}番を選択中 → 別の打順または右の控えをタップして交代
-              </span>
-            ) : (
-              <span>左（スタメン）タップで選択＆入替 ／ 右（控え）タップで能力確認</span>
-            )}
+        <div className="space-y-2">
+          {/* 上部：横並び2カード能力比較（スマホでも2枚横並び・守備適性ミニマップ付き） */}
+          <div className="grid grid-cols-2 gap-2">
+            <BatterCompareCard
+              player={lineupPlayerA}
+              slotLabel="選択A"
+              accent="amber"
+              emptyHint="1人目をタップして選択"
+              onOpenDetail={openPlayerModal}
+            />
+            <BatterCompareCard
+              player={lineupPlayerB}
+              slotLabel="比較B"
+              accent="sky"
+              emptyHint={lineupPlayerA ? '2人目をタップして比較・入替' : '2人目で左右比較できます'}
+              onOpenDetail={openPlayerModal}
+            />
           </div>
 
-          {/* スマホでも左右2ペイン横並び：左＝スターティングオーダー(1〜9)、右＝控え */}
+          {/* 2ステップ入れ替え決定バー ＋ DH切替 */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/90 px-2.5 py-1.5">
+            <div className="flex items-center gap-1.5">
+              <div className="flex rounded-lg bg-slate-950 p-0.5 ring-1 ring-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUseDHView(false);
+                    setLineupSelA(null);
+                    setLineupSelB(null);
+                  }}
+                  className={`rounded px-2 py-1 text-[11px] font-bold ${
+                    !useDHView ? 'bg-slate-700 text-white' : 'text-slate-400'
+                  }`}
+                >
+                  DH無
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setUseDHView(true);
+                    setLineupSelA(null);
+                    setLineupSelB(null);
+                  }}
+                  className={`rounded px-2 py-1 text-[11px] font-bold ${
+                    useDHView ? 'bg-slate-700 text-white' : 'text-slate-400'
+                  }`}
+                >
+                  DH有
+                </button>
+              </div>
+              {!lineupSelA && (
+                <span className="text-[11px] text-slate-400">2人選ぶと左右比較＆入替できます</span>
+              )}
+              {lineupSelA && !lineupSelB && (
+                <span className="text-[11px] font-bold text-amber-300">
+                  比較・入替したい2人目をタップ
+                </span>
+              )}
+              {lineupSelA && lineupSelB && !canConfirmLineupSwap && (
+                <span className="text-[11px] text-sky-300">
+                  比較中（スタメン野手を含むと入替可）
+                </span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {(lineupSelA || lineupSelB) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLineupSelA(null);
+                    setLineupSelB(null);
+                  }}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-[11px] font-bold text-slate-300 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  解除
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!canConfirmLineupSwap}
+                onClick={handleConfirmLineupSwap}
+                className="inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-500 px-3 text-xs font-black text-slate-950 shadow transition hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5" />
+                入れ替え決定
+              </button>
+            </div>
+          </div>
+
+          {/* スマホでも左右2ペイン横並び：左＝スタメン1〜9、右＝控え */}
           <div className="grid grid-cols-[minmax(0,1.22fr)_minmax(0,1fr)] gap-2">
-            {/* 左：スターティングオーダー */}
             <section className="rounded-xl border border-slate-800 bg-slate-900/90 p-2">
               <div className="mb-1.5 rounded bg-blue-600/35 px-2 py-0.5 text-center text-[11px] font-black text-blue-100">
                 スターティングオーダー
@@ -808,18 +1071,24 @@ export function RosterPage() {
                   if (!p) return null;
                   const st = getPositionPlateStyle(slot.position);
                   const shortName = getShortPlayerName(p.name, p.isForeign);
-                  const isSelected = selectedOrderIdx === idx;
-                  const isPreviewed = activeLineupPlayer?.id === p.id;
+                  const isA = lineupSelA?.playerId === p.id;
+                  const isB = lineupSelB?.playerId === p.id;
                   return (
                     <button
                       key={`${slot.order}_${slot.playerId}`}
                       type="button"
-                      onClick={() => handleTapOrderSlot(idx, p.id)}
+                      onClick={() =>
+                        handleSelectLineupTarget({
+                          source: 'ORDER',
+                          orderIdx: idx,
+                          playerId: p.id,
+                        })
+                      }
                       className={`grid w-full grid-cols-[14px_18px_minmax(0,1fr)_22px] items-center gap-1 rounded-lg border px-1.5 py-1 text-left transition ${
-                        isSelected
+                        isA
                           ? 'border-amber-400 bg-amber-500/20 ring-1 ring-amber-400'
-                          : isPreviewed
-                            ? 'border-sky-400/70 bg-slate-800'
+                          : isB
+                            ? 'border-sky-400 bg-sky-500/20 ring-1 ring-sky-400'
                             : 'border-slate-800 bg-slate-950/70 hover:border-slate-700'
                       }`}
                     >
@@ -848,7 +1117,6 @@ export function RosterPage() {
               </div>
             </section>
 
-            {/* 右：控え */}
             <section className="rounded-xl border border-slate-800 bg-slate-900/90 p-2">
               <div className="mb-1.5 rounded bg-slate-700/70 px-2 py-0.5 text-center text-[11px] font-black text-slate-100">
                 控え（{benchBatters.length}）
@@ -857,17 +1125,20 @@ export function RosterPage() {
                 {benchBatters.map((p) => {
                   const st = getPositionPlateStyle(p.primaryPosition);
                   const shortName = getShortPlayerName(p.name, p.isForeign);
-                  const isPreviewed = activeLineupPlayer?.id === p.id;
+                  const isA = lineupSelA?.playerId === p.id;
+                  const isB = lineupSelB?.playerId === p.id;
                   return (
                     <button
                       key={p.id}
                       type="button"
-                      onClick={() => handleTapBenchBatter(p.id)}
+                      onClick={() =>
+                        handleSelectLineupTarget({ source: 'BENCH', playerId: p.id })
+                      }
                       className={`grid w-full grid-cols-[18px_minmax(0,1fr)_20px] items-center gap-1 rounded-lg border px-1.5 py-1 text-left transition ${
-                        selectedOrderIdx !== null
-                          ? 'border-emerald-500/40 bg-emerald-500/10 hover:border-emerald-400'
-                          : isPreviewed
-                            ? 'border-sky-400/70 bg-slate-800'
+                        isA
+                          ? 'border-amber-400 bg-amber-500/20 ring-1 ring-amber-400'
+                          : isB
+                            ? 'border-sky-400 bg-sky-500/20 ring-1 ring-sky-400'
                             : 'border-slate-800 bg-slate-950/70 hover:border-slate-700'
                       }`}
                     >
@@ -897,95 +1168,75 @@ export function RosterPage() {
       )}
 
       {/* ========================================================================
-          タブ3: 投手起用（パワプロアプリ画像1枚目風能力カード ＋ 先発含む全役割2列配置）
+          タブ3: 投手起用（横並び2カード比較 ＋ 2ステップ入替決定 ＋ 全役割2列配置）
          ======================================================================== */}
       {tab === 'PITCHING' && (
-        <div className="grid grid-cols-1 gap-3 lg:grid-cols-12">
-          {/* 選択中投手のパワプロアプリ風コンパクト能力カード（スマホは上、PCは右） */}
-          <div className="order-1 lg:order-2 lg:col-span-5">
-            {activePitcherPreview && activePitcherPreview.pitcher && (
-              <div className="rounded-xl border-2 border-sky-500/50 bg-slate-900/95 p-2.5 shadow-xl lg:sticky lg:top-20">
-                <div className="flex items-center justify-between gap-2 border-b border-slate-800 pb-2">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <span className="truncate rounded-md border border-rose-400/60 bg-rose-500/30 px-2 py-0.5 text-sm font-black text-rose-100">
-                      {activePitcherPreview.name}
-                    </span>
-                    <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-300">
-                      {activePitcherPreview.throwHand === 'R' ? '右投' : '左投'}
-                    </span>
-                    <ConditionFaceIcon condition={activePitcherPreview.condition} size={19} />
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => openPlayerModal(activePitcherPreview.id)}
-                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg bg-sky-500 px-2.5 text-[11px] font-black text-slate-950 hover:bg-sky-400"
-                  >
-                    <Eye className="h-3 w-3" />
-                    詳細
-                  </button>
-                </div>
-
-                {/* スマホでも高さを取らない横2分割（左：球速/コ/ス/成績、右：6方向変化球チャート） */}
-                <div className="mt-2 grid grid-cols-[minmax(0,1fr)_165px] items-center gap-2 sm:grid-cols-[minmax(0,1fr)_200px] lg:grid-cols-1">
-                  <div className="space-y-1.5">
-                    <div className="rounded-lg bg-slate-950/85 px-2.5 py-1.5">
-                      <div className="flex items-baseline justify-between">
-                        <span className="text-[10px] font-bold text-slate-400">球速</span>
-                        <span className="text-base font-black tabular-nums text-white">
-                          {activePitcherPreview.pitcher.velocity}
-                          <span className="ml-0.5 text-[10px] font-normal text-slate-400">
-                            km/h
-                          </span>
-                        </span>
-                      </div>
-                    </div>
-                    <div className="grid grid-cols-2 gap-1.5 text-center">
-                      <div className="rounded-lg bg-slate-950/85 px-1.5 py-1">
-                        <div className="text-[9px] text-slate-400">コントロール</div>
-                        <PowerproRankValue value={activePitcherPreview.pitcher.control} compact />
-                      </div>
-                      <div className="rounded-lg bg-slate-950/85 px-1.5 py-1">
-                        <div className="text-[9px] text-slate-400">スタミナ</div>
-                        <PowerproRankValue value={activePitcherPreview.pitcher.stamina} compact />
-                      </div>
-                    </div>
-                    <div className="flex items-center justify-between rounded-lg bg-slate-950/70 px-2 py-1 text-[10px] tabular-nums text-slate-300">
-                      <span>
-                        防{' '}
-                        <strong className="text-emerald-300">
-                          {formatEra(
-                            activePitcherPreview.seasonStats.pitching.earnedRuns,
-                            activePitcherPreview.seasonStats.pitching.outsPitched,
-                          )}
-                        </strong>
-                      </span>
-                      <span>
-                        {activePitcherPreview.seasonStats.pitching.wins}勝
-                        {activePitcherPreview.seasonStats.pitching.losses}敗
-                      </span>
-                      <span>疲{activePitcherPreview.fatigue}%</span>
-                    </div>
-                  </div>
-
-                  <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-1">
-                    <PitchArsenalChart
-                      pitches={activePitcherPreview.pitcher.pitches}
-                      throwHand={activePitcherPreview.throwHand}
-                      compact
-                    />
-                  </div>
-                </div>
-              </div>
-            )}
+        <div className="space-y-2.5">
+          {/* 上部：横並び2カード投手比較（スマホでも2枚横並び） */}
+          <div className="grid grid-cols-2 gap-2">
+            <PitcherCompareCard
+              player={pitcherPlayerA}
+              slotLabel="選択A"
+              accent="amber"
+              emptyHint="1人目の投手をタップ"
+              onOpenDetail={openPlayerModal}
+            />
+            <PitcherCompareCard
+              player={pitcherPlayerB}
+              slotLabel="比較B"
+              accent="sky"
+              emptyHint={pitcherPlayerA ? '2人目をタップして比較・入替' : '2人目で左右比較できます'}
+              onOpenDetail={openPlayerModal}
+            />
           </div>
 
-          {/* 投手起用リスト（スマホ含む全画面で先発・ブルペンすべて2列配置！） */}
-          <div className="order-2 space-y-2.5 lg:order-1 lg:col-span-7">
-            {/* 先発ローテーション（2列固定配置） */}
+          {/* 2ステップ登板順入れ替え決定バー */}
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/90 px-2.5 py-1.5">
+            <div className="text-[11px] text-slate-400">
+              {!pitchSelA && '投手を2人選ぶと能力・変化球を左右比較できます'}
+              {pitchSelA && !pitchSelB && (
+                <span className="font-bold text-amber-300">比較・入替したい2人目をタップ</span>
+              )}
+              {pitchSelA && pitchSelB && !canConfirmRotationSwap && (
+                <span className="text-sky-300">比較中（先発同士を選ぶと登板順を入替可能）</span>
+              )}
+              {canConfirmRotationSwap && (
+                <span className="font-bold text-emerald-300">先発ローテ登板順を入れ替え可能</span>
+              )}
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {(pitchSelA || pitchSelB) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setPitchSelA(null);
+                    setPitchSelB(null);
+                  }}
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-slate-700 bg-slate-800 px-2.5 text-[11px] font-bold text-slate-300 hover:text-white"
+                >
+                  <X className="h-3.5 w-3.5" />
+                  解除
+                </button>
+              )}
+              <button
+                type="button"
+                disabled={!canConfirmRotationSwap}
+                onClick={handleConfirmRotationSwap}
+                className="inline-flex h-8 items-center gap-1 rounded-lg bg-emerald-500 px-3 text-xs font-black text-slate-950 shadow transition hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
+              >
+                <ArrowLeftRight className="h-3.5 w-3.5" />
+                登板順を入替
+              </button>
+            </div>
+          </div>
+
+          {/* 投手起用リスト（先発・ブルペンすべて2列配置） */}
+          <div className="grid grid-cols-1 gap-2.5 lg:grid-cols-2">
             <section className="rounded-xl border border-slate-800 bg-slate-900/90 p-2.5">
               <div className="mb-2 flex items-center justify-between rounded bg-rose-600/35 px-2.5 py-1">
                 <h2 className="text-xs font-black text-rose-100">先発ローテーション</h2>
-                <span className="text-[10px] text-rose-200/80">2名タップで登板順入替</span>
+                <span className="text-[10px] text-rose-200/80">2名選択 → 登板順を入替</span>
               </div>
               <div className="grid grid-cols-2 gap-1.5">
                 {userTeam.rotation.map((pid, idx) => {
@@ -994,18 +1245,24 @@ export function RosterPage() {
                   const shortName = getShortPlayerName(p.name, p.isForeign);
                   const isNext =
                     idx === userTeam.rotationIndex % Math.max(1, userTeam.rotation.length);
-                  const isSwapTarget = selectedRotIdx === idx;
-                  const isPreviewed = activePitcherPreview?.id === pid;
+                  const isA = pitchSelA?.playerId === pid;
+                  const isB = pitchSelB?.playerId === pid;
                   return (
                     <button
                       key={pid}
                       type="button"
-                      onClick={() => handleTapRotationSlot(idx, pid)}
+                      onClick={() =>
+                        handleSelectPitcherTarget({
+                          source: 'ROTATION',
+                          rotIdx: idx,
+                          playerId: pid,
+                        })
+                      }
                       className={`grid grid-cols-[16px_16px_minmax(0,1fr)_18px] items-center gap-1 rounded-lg border px-1.5 py-1.5 text-left transition ${
-                        isSwapTarget
-                          ? 'border-emerald-400 bg-emerald-500/20 ring-1 ring-emerald-400'
-                          : isPreviewed
-                            ? 'border-amber-400 bg-rose-500/25'
+                        isA
+                          ? 'border-amber-400 bg-amber-500/20 ring-1 ring-amber-400'
+                          : isB
+                            ? 'border-sky-400 bg-sky-500/20 ring-1 ring-sky-400'
                             : 'border-rose-500/35 bg-rose-500/10 hover:border-rose-400/70'
                       }`}
                     >
@@ -1025,7 +1282,6 @@ export function RosterPage() {
               </div>
             </section>
 
-            {/* ブルペン（勝ち継投・中継ぎ・抑え：すべて2列配置） */}
             <section className="rounded-xl border border-slate-800 bg-slate-900/90 p-2.5 space-y-2.5">
               {[
                 {
@@ -1058,14 +1314,21 @@ export function RosterPage() {
                       const p = game.players[pid];
                       if (!p || !p.pitcher) return null;
                       const shortName = getShortPlayerName(p.name, p.isForeign);
-                      const isPreviewed = activePitcherPreview?.id === pid;
+                      const isA = pitchSelA?.playerId === pid;
+                      const isB = pitchSelB?.playerId === pid;
                       return (
                         <button
                           key={pid}
                           type="button"
-                          onClick={() => setPreviewPitcherId(pid)}
+                          onClick={() =>
+                            handleSelectPitcherTarget({ source: 'BULLPEN', playerId: pid })
+                          }
                           className={`grid grid-cols-[16px_minmax(0,1fr)_18px] items-center gap-1 rounded-lg border px-1.5 py-1.5 text-left transition ${
-                            isPreviewed ? 'border-amber-400 bg-slate-800' : group.cardCls
+                            isA
+                              ? 'border-amber-400 bg-amber-500/20 ring-1 ring-amber-400'
+                              : isB
+                                ? 'border-sky-400 bg-sky-500/20 ring-1 ring-sky-400'
+                                : group.cardCls
                           }`}
                         >
                           <span className="flex justify-center">

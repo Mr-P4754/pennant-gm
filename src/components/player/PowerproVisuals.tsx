@@ -1,4 +1,4 @@
-import type { PitchCategory, PitchEntry, Position } from '../../types/player';
+import type { PitchCategory, PitchEntry, Player, Position } from '../../types/player';
 import { PITCH_LABELS, toRank, type AbilityRank } from '../../engine/rank';
 
 /** ポジション区分（投・捕・内・外）ごとのパワプロ風カラープレート定義 */
@@ -248,7 +248,128 @@ function getPitchDirection(type: PitchCategory, throwHand: 'R' | 'L'): PitchDir 
   return 'DOWN';
 }
 
-/** パワプロ風の6方向変化球チャート SVG */
+/** ランク文字に対応する塗り色（SVG バッジ用） */
+function getRankHexColor(rank: AbilityRank): string {
+  switch (rank) {
+    case 'S':
+      return '#ec4899';
+    case 'A':
+      return '#f43f5e';
+    case 'B':
+      return '#ef4444';
+    case 'C':
+      return '#f97316';
+    case 'D':
+      return '#eab308';
+    case 'E':
+      return '#22c55e';
+    case 'F':
+      return '#38bdf8';
+    case 'G':
+      return '#64748b';
+  }
+}
+
+/**
+ * パワプロ風の野手守備適性マップ（球場SVG上に守れるポジションのランクS〜Gを配置）
+ */
+export function FieldingPositionMap({
+  player,
+  size = 'md',
+}: {
+  player: Player;
+  size?: 'sm' | 'md';
+}) {
+  const posCoords: Record<Position, { x: number; y: number }> = {
+    CF: { x: 90, y: 27 },
+    LF: { x: 34, y: 50 },
+    RF: { x: 146, y: 50 },
+    SS: { x: 64, y: 69 },
+    '2B': { x: 116, y: 69 },
+    '3B': { x: 46, y: 98 },
+    '1B': { x: 134, y: 98 },
+    P: { x: 90, y: 95 },
+    C: { x: 90, y: 132 },
+  };
+
+  const entries = (Object.entries(player.positionFit) as Array<[Position, number]>).filter(
+    ([, fit]) => typeof fit === 'number' && fit > 0,
+  );
+
+  const widthCls = size === 'sm' ? 'w-[76px]' : 'w-[132px]';
+
+  return (
+    <svg
+      viewBox="0 0 180 156"
+      className={`${widthCls} h-auto shrink-0 select-none`}
+      role="img"
+      aria-label="守備適性マップ"
+    >
+      {/* 外野扇形（パワプロ風の明るい青ベース） */}
+      <path
+        d="M90,148 L12,70 A110,110 0 0,1 168,70 Z"
+        fill="#bae6fd"
+        fillOpacity="0.92"
+        stroke="#3b82f6"
+        strokeWidth="4"
+        strokeLinejoin="round"
+      />
+      {/* 内野ダイヤモンド */}
+      <polygon
+        points="90,54 140,104 90,148 40,104"
+        fill="#7dd3fc"
+        stroke="#2563eb"
+        strokeWidth="3"
+        strokeLinejoin="round"
+      />
+      {/* ベースライン＆ホーム枠 */}
+      <polygon points="90,64 102,76 90,88 78,76" fill="none" stroke="#2563eb" strokeWidth="2.5" />
+      <rect x="76" y="128" width="28" height="16" rx="2" fill="none" stroke="#2563eb" strokeWidth="2.5" />
+
+      {/* 各ポジションの適性ランクバッジ */}
+      {entries.map(([pos, fit]) => {
+        const coord = posCoords[pos];
+        if (!coord) return null;
+        // メイン守備位置は守備力ベース、サブ守備位置は適性値で補正した実効守備ランクを算出
+        const effectiveDefense =
+          pos === player.primaryPosition
+            ? player.batter.fielding
+            : Math.round(player.batter.fielding * (0.45 + (fit / 100) * 0.55));
+        const rank = toRank(effectiveDefense);
+        const fillHex = getRankHexColor(rank);
+        const isPrimary = pos === player.primaryPosition;
+
+        return (
+          <g key={pos} transform={`translate(${coord.x}, ${coord.y})`}>
+            <rect
+              x="-14"
+              y="-14"
+              width="28"
+              height="28"
+              rx="6"
+              fill="#f8fafc"
+              stroke={isPrimary ? '#f59e0b' : '#cbd5e1'}
+              strokeWidth={isPrimary ? '2.8' : '1.5'}
+            />
+            <text
+              x="0"
+              y="7.5"
+              textAnchor="middle"
+              fill={fillHex}
+              fontSize="21"
+              fontWeight="900"
+              fontFamily="system-ui, sans-serif"
+            >
+              {rank}
+            </text>
+          </g>
+        );
+      })}
+    </svg>
+  );
+}
+
+/** パワプロ風の6方向変化球チャート SVG（ラベル重なり防止・ゲージ真上配置） */
 export function PitchArsenalChart({
   pitches,
   throwHand,
@@ -258,7 +379,6 @@ export function PitchArsenalChart({
   throwHand: 'R' | 'L';
   compact?: boolean;
 }) {
-  // 方向ごとに最も高い変化球を割り当て（同方向複数時はレベル合算の上限7＆併記）
   const dirMap = new Map<PitchDir, { level: number; labels: string[] }>();
   for (const entry of pitches) {
     const dir = getPitchDirection(entry.type, throwHand);
@@ -273,6 +393,9 @@ export function PitchArsenalChart({
     }
   }
 
+  const cx = 130;
+  const cy = 72;
+
   const dirs: Array<{
     key: PitchDir;
     angleDeg: number;
@@ -280,23 +403,21 @@ export function PitchArsenalChart({
     labelY: number;
     anchor: 'start' | 'middle' | 'end';
   }> = [
-    { key: 'LEFT', angleDeg: 180, labelX: 28, labelY: 70, anchor: 'middle' },
-    { key: 'DOWN_LEFT', angleDeg: 135, labelX: 46, labelY: 146, anchor: 'middle' },
-    { key: 'DOWN', angleDeg: 90, labelX: 120, labelY: 162, anchor: 'middle' },
-    { key: 'DOWN_RIGHT', angleDeg: 45, labelX: 194, labelY: 146, anchor: 'middle' },
-    { key: 'RIGHT', angleDeg: 0, labelX: 212, labelY: 70, anchor: 'middle' },
+    // 左右方向は本家パワプロ同様にゲージ真上へ配置して見切れ・重なりを完全防止
+    { key: 'LEFT', angleDeg: 180, labelX: 14, labelY: 54, anchor: 'start' },
+    { key: 'DOWN_LEFT', angleDeg: 135, labelX: 16, labelY: 146, anchor: 'start' },
+    { key: 'DOWN', angleDeg: 90, labelX: cx, labelY: 168, anchor: 'middle' },
+    { key: 'DOWN_RIGHT', angleDeg: 45, labelX: 244, labelY: 146, anchor: 'end' },
+    { key: 'RIGHT', angleDeg: 0, labelX: 246, labelY: 54, anchor: 'end' },
   ];
-
-  const cx = 120;
-  const cy = 66;
 
   return (
     <div className="w-full">
       <svg
-        viewBox="0 0 240 172"
-        className={`mx-auto w-full select-none ${compact ? 'max-w-[200px]' : 'max-w-[250px]'}`}
+        viewBox="0 0 260 176"
+        className={`mx-auto w-full select-none ${compact ? 'max-w-[195px]' : 'max-w-[250px]'}`}
       >
-        {/* ストレート（上方向ラベル） */}
+        {/* ストレート */}
         <text
           x={cx}
           y="16"
@@ -305,7 +426,16 @@ export function PitchArsenalChart({
         >
           ストレート
         </text>
-        <line x1={cx} y1="24" x2={cx} y2="48" stroke="#38bdf8" strokeWidth="5" strokeLinecap="round" opacity="0.7" />
+        <line
+          x1={cx}
+          y1="24"
+          x2={cx}
+          y2="52"
+          stroke="#38bdf8"
+          strokeWidth="5"
+          strokeLinecap="round"
+          opacity="0.7"
+        />
 
         {/* 5方向ゲージ */}
         {dirs.map((d) => {
@@ -315,10 +445,9 @@ export function PitchArsenalChart({
 
           return (
             <g key={d.key}>
-              {/* 7段階の目盛りブロック */}
               {Array.from({ length: 7 }, (_, i) => {
                 const seg = i + 1;
-                const dist = 20 + i * 8.2;
+                const dist = 20 + i * 7.8;
                 const sx = cx + Math.cos(rad) * dist;
                 const sy = cy + Math.sin(rad) * dist;
                 const active = seg <= lv;
@@ -332,10 +461,10 @@ export function PitchArsenalChart({
                 return (
                   <rect
                     key={seg}
-                    x={sx - 3.5}
-                    y={sy - 3.5}
-                    width="7"
-                    height="7"
+                    x={sx - 3.3}
+                    y={sy - 3.3}
+                    width="6.6"
+                    height="6.6"
                     rx="1.5"
                     transform={`rotate(${d.angleDeg} ${sx} ${sy})`}
                     fill={segColor}
@@ -345,13 +474,12 @@ export function PitchArsenalChart({
                 );
               })}
 
-              {/* 球種名ラベル */}
               {info && (
                 <text
                   x={d.labelX}
                   y={d.labelY}
                   textAnchor={d.anchor}
-                  className="fill-sky-200 text-[9.5px] font-bold"
+                  className="fill-sky-200 text-[10px] font-bold"
                 >
                   {info.labels[0]}
                   {info.labels.length > 1 ? '+' : ''} {info.level}

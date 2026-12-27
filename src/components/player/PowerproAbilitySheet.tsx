@@ -19,6 +19,7 @@ import type { Team } from '../../types/team';
 import { TeamChip } from '../common/RankBadge';
 import {
   ConditionFaceIcon,
+  FieldingPositionMap,
   getPositionPlateStyle,
   PitchArsenalChart,
   PowerproRankLetter,
@@ -306,23 +307,31 @@ export function PowerproAbilitySheet({
               ))}
             </div>
 
-            {/* 守備位置適性チップ（コンパクト1行） */}
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-slate-800 bg-slate-950/60 px-2.5 py-1.5 text-[11px]">
-              <div className="flex flex-wrap items-center gap-1">
-                <span className="mr-1 text-slate-400">守備適性:</span>
-                {Object.entries(player.positionFit).map(([pos, fit]) => {
-                  const st = getPositionPlateStyle(pos as Player['primaryPosition']);
-                  return (
-                    <span
-                      key={pos}
-                      className={`inline-flex items-center gap-0.5 rounded border px-1.5 py-0.5 text-[10px] font-black ${st.bg} ${st.border} ${st.text}`}
-                    >
-                      {POSITION_LABELS[pos]} {fit}
-                    </span>
-                  );
-                })}
+            {/* 守備位置適性（パワプロ風 球場マップSVG＋適性チップ） */}
+            <div className="flex items-center gap-3 rounded-xl border border-slate-800 bg-slate-950/75 p-2.5">
+              <FieldingPositionMap player={player} size="md" />
+              <div className="min-w-0 flex-1 space-y-2">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="font-bold text-sky-300">守備適性マップ</span>
+                  <span className="text-slate-400 tabular-nums">疲労 {player.fatigue}%</span>
+                </div>
+                <div className="flex flex-wrap gap-1">
+                  {Object.entries(player.positionFit).map(([pos, fit]) => {
+                    const st = getPositionPlateStyle(pos as Player['primaryPosition']);
+                    return (
+                      <span
+                        key={pos}
+                        className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] font-black ${st.bg} ${st.border} ${st.text}`}
+                      >
+                        {POSITION_LABELS[pos]} {fit}
+                      </span>
+                    );
+                  })}
+                </div>
+                <p className="text-[10px] text-slate-500">
+                  金枠がメインポジション・各バッジは守備力×適性の実効ランク
+                </p>
               </div>
-              <span className="text-slate-400 tabular-nums">疲労 {player.fatigue}%</span>
             </div>
 
             {/* パワプロアプリ式 3列特殊能力ボード */}
