@@ -26,11 +26,17 @@ import {
 } from '../types/player';
 import { autoManageTeamRoster, getTeamPlayers } from './aiManager';
 import { isInDeficitPenalty } from './finance';
-import { getPlayerGrowthPhase } from './growth';
-import { assignAbilityType, generateInitialPotentials } from './potential';
+import { ensureTeamCoaches, getPlayerGrowthPhase } from './growth';
+import {
+  assignAbilityType,
+  CURRENT_POTENTIALS_VERSION,
+  generateInitialPotentials,
+} from './potential';
 import { clamp, PRNG } from './prng';
 import { calcPlayerOverall, formatMoney } from './rank';
+import { retirePlayerAndOptionalCoach } from './records';
 import { computeLeagueStandings } from './standings';
+import type { Coach, CoachRole } from '../types/team';
 
 const PITCH_CATEGORIES: PitchCategory[] = [
   'SLIDER',
@@ -355,6 +361,7 @@ function buildGeneratedPlayer(params: {
   player.potentials = generateInitialPotentials(player, rng, {
     isRookie: !isForeign,
   });
+  player.potentialsVersion = CURRENT_POTENTIALS_VERSION;
   player.initialAbilities = {
     recordedYear: year,
     batter: { ...player.batter },
@@ -1016,6 +1023,174 @@ export function renewAllRemainingContracts(state: GameState): number {
   }
   off.contractsCompleted = true;
   return count;
+}
+
+/** 契約更改の一括確定用・選手別予定アクション */
+export interface ContractBatchPlan {
+  playerId: string;
+  action: 'RENEW' | 'RELEASE' | 'TO_COACH';
+  offerSalary?: number;
+  coachRole?: CoachRole;
+}
+
+/**
+ * ② 契約更改の全体決定（一括確定）エンジン
+ * - 選手ごとの「更改 / 自由契約 / 監督・コーチ転身」＋「外部監督・コーチ交代」を検証のうえ一括確定する。
+ * - 保留が発生した場合は保留選手IDを返し、保留選手のみ再交渉して再確定可能。
+ */
+export function commitContractDecisions(
+  state: GameState,
+  plans: ContractBatchPlan[],
+  coachChanges: Coach[] = [],
+): {
+  ok: boolean;
+  renewedCount: number;
+  releasedCount: number;
+  convertedCount: number;
+  coachChangedCount: number;
+  holdoutIds: string[];
+  message: string;
+} {
+  const off = ensureOffseasonState(state);
+  const team = state.teams[state.userTeamId];
+  const currentRoster = getTeamPlayers(state.userTeamId, state.players);
+
+  // 未確定の選手のみ処理対象
+  const activePlans = plans.filter((pl) => {
+    const entry = off.contracts[pl.playerId];
+    const p = state.players[pl.playerId];
+    return Boolean(entry && !entry.resolved && p && p.teamId === state.userTeamId && !p.isRetired);
+  });
+
+  // 1. 支配下最低人数（36名）チェック
+  const departureCount = activePlans.filter(
+    (pl) => pl.action === 'RELEASE' || pl.action === 'TO_COACH',
+  ).length;
+  if (currentRoster.length - departureCount < 36) {
+    return {
+      ok: false,
+      renewedCount: 0,
+      releasedCount: 0,
+      convertedCount: 0,
+      coachChangedCount: 0,
+      holdoutIds: [],
+      message: `戦力外・転身が多すぎます（支配下最低36名必要・残${currentRoster.length - departureCount}名）`,
+    };
+  }
+
+  // 2. 監督・コーチ転身の年齢条件チェック（30歳以上）
+  for (const pl of activePlans) {
+    if (pl.action === 'TO_COACH') {
+      const p = state.players[pl.playerId];
+      if (!pl.coachRole) {
+        return {
+          ok: false,
+          renewedCount: 0,
+          releasedCount: 0,
+          convertedCount: 0,
+          coachChangedCount: 0,
+          holdoutIds: [],
+          message: `${p?.name ?? '選手'}の転身先役職を指定してください`,
+        };
+      }
+      if (p && p.age < 30) {
+        return {
+          ok: false,
+          renewedCount: 0,
+          releasedCount: 0,
+          convertedCount: 0,
+          coachChangedCount: 0,
+          holdoutIds: [],
+          message: `${p.name}（${p.age}歳）は30歳未満のため監督・コーチ転身できません`,
+        };
+      }
+    }
+  }
+
+  // 3. 外部監督・コーチ交代の契約金合計チェック
+  const totalCoachFee = coachChanges.reduce((s, c) => s + Math.round(c.salary * 0.5), 0);
+  if (totalCoachFee > 0 && team.finance.funds < totalCoachFee) {
+    return {
+      ok: false,
+      renewedCount: 0,
+      releasedCount: 0,
+      convertedCount: 0,
+      coachChangedCount: 0,
+      holdoutIds: [],
+      message: `監督・コーチ交代の契約金（計${formatMoney(totalCoachFee)}）が不足しています`,
+    };
+  }
+
+  // 4. 外部監督・コーチ交代を反映（選手転身より先に実行することで、選手転身が同一役職なら転身を優先）
+  let coachChangedCount = 0;
+  if (coachChanges.length > 0) {
+    const coaches = ensureTeamCoaches(team, state.year);
+    for (const cand of coachChanges) {
+      const fee = Math.round(cand.salary * 0.5);
+      team.finance.funds -= fee;
+      team.finance.yearlyExpense.staff += fee;
+      const idx = coaches.findIndex((c) => c.role === cand.role);
+      const hired: Coach = { ...cand, yearsInTeam: 1 };
+      if (idx >= 0) coaches[idx] = hired;
+      else coaches.push(hired);
+      coachChangedCount += 1;
+    }
+    team.coaches = coaches;
+  }
+
+  // 5. 選手ごとの処理（転身 → 自由契約 → 更改）
+  let renewedCount = 0;
+  let releasedCount = 0;
+  let convertedCount = 0;
+  const holdoutIds: string[] = [];
+
+  for (const pl of activePlans) {
+    const entry = off.contracts[pl.playerId];
+    if (!entry || entry.resolved) continue;
+
+    if (pl.action === 'TO_COACH' && pl.coachRole) {
+      const res = retirePlayerAndOptionalCoach(state, pl.playerId, pl.coachRole);
+      if (res.ok) {
+        entry.resolved = true;
+        entry.decision = 'RETIRED';
+        convertedCount += 1;
+      }
+    } else if (pl.action === 'RELEASE') {
+      const res = releaseUserPlayer(state, pl.playerId);
+      if (res.ok) {
+        releasedCount += 1;
+      }
+    } else {
+      const offer = pl.offerSalary ?? entry.demandedSalary;
+      const res = negotiatePlayerContract(state, pl.playerId, offer);
+      if (res.ok && res.agreed) {
+        renewedCount += 1;
+      } else {
+        holdoutIds.push(pl.playerId);
+      }
+    }
+  }
+
+  if (Object.values(off.contracts).every((c) => c.resolved)) {
+    off.contractsCompleted = true;
+  }
+
+  const parts: string[] = [];
+  if (renewedCount > 0) parts.push(`更改${renewedCount}名`);
+  if (releasedCount > 0) parts.push(`戦力外${releasedCount}名`);
+  if (convertedCount > 0) parts.push(`首脳陣転身${convertedCount}名`);
+  if (coachChangedCount > 0) parts.push(`監督/コーチ交代${coachChangedCount}名`);
+  if (holdoutIds.length > 0) parts.push(`保留${holdoutIds.length}名（再提示が必要）`);
+
+  return {
+    ok: true,
+    renewedCount,
+    releasedCount,
+    convertedCount,
+    coachChangedCount,
+    holdoutIds,
+    message: parts.length > 0 ? `契約確定：${parts.join('・')}` : '変更対象はありませんでした',
+  };
 }
 
 // =========================================================================

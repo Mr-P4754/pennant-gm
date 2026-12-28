@@ -456,8 +456,8 @@ export function retirePlayerAndOptionalCoach(
   if (!player || player.isRetired || player.teamId !== state.userTeamId) {
     return { ok: false, message: '自球団の現役選手ではありません' };
   }
-  if (player.age < 32) {
-    return { ok: false, message: '引退・コーチ転身は32歳以上のベテラン選手から選択できます' };
+  if (player.age < 30) {
+    return { ok: false, message: '引退・監督/コーチ転身は30歳以上の選手から選択できます' };
   }
 
   const team = state.teams[state.userTeamId];
@@ -516,8 +516,10 @@ export function retirePlayerAndOptionalCoach(
   }
 
   const hofText = hofEntry ? '【殿堂入り決定！】' : '';
+  const roleLabel =
+    convertToCoachRole === 'MANAGER' ? '監督' : 'コーチ';
   const coachText = coachCreated
-    ? ` ${POSITION_LABELS[player.primaryPosition]}出身の名指導者（育${coachCreated.trainingRank}/分${coachCreated.analysisRank}）としてコーチ就任！`
+    ? ` ${POSITION_LABELS[player.primaryPosition]}出身の名指導者（育${coachCreated.trainingRank}/分${coachCreated.analysisRank}）として${roleLabel}就任！`
     : '';
   const msg = `${hofText}${player.name}（${player.age}歳）が現役引退しました。${coachText}`;
 

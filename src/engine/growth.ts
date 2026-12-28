@@ -203,11 +203,28 @@ function getAgeCurveDelta(age: number, growthType: GrowthType, rng: PRNG): numbe
 // コーチ陣システム（パワプロペナント準拠：育成力・分析力・指導特能・留学）
 // =========================================================================
 
+export const COACH_ROLE_ORDER: CoachRole[] = [
+  'MANAGER',
+  'PITCHING',
+  'BATTING',
+  'FIELDING',
+  'FARM',
+];
+
 export const COACH_ROLE_LABELS: Record<CoachRole, string> = {
+  MANAGER: '監督',
   PITCHING: '投手コーチ',
   BATTING: '打撃コーチ',
   FIELDING: '守備走塁コーチ',
   FARM: '二軍総合コーチ',
+};
+
+export const COACH_ROLE_SHORT_LABELS: Record<CoachRole, string> = {
+  MANAGER: '監督',
+  PITCHING: '投コ',
+  BATTING: '打コ',
+  FIELDING: '守コ',
+  FARM: '二コ',
 };
 
 export const COACH_RANK_TRAINING_MULT: Record<CoachRank, number> = {
@@ -245,40 +262,44 @@ function calcCoachSalary(tRank: CoachRank, aRank: CoachRank): number {
   return (1500 + sum * 650) * 1; // 万円単位（2,800万〜8,000万）
 }
 
-/** 球団の初期コーチ陣4名を生成 */
+/** 球団の初期首脳陣（監督＋コーチ4名＝計5名）を生成 */
 export function generateInitialCoaches(teamId: string, rng: PRNG): Coach[] {
-  const roles: CoachRole[] = ['PITCHING', 'BATTING', 'FIELDING', 'FARM'];
   const rankPool: CoachRank[] = ['C', 'C', 'B', 'B', 'A'];
-  return roles.map((role, idx) => {
+  return COACH_ROLE_ORDER.map((role, idx) => {
     const trainingRank = rng.pick(rankPool);
     const analysisRank = rng.pick(rankPool);
     return {
       id: `COACH_${teamId}_${role}_${idx}_${rng.int(100, 999)}`,
       name: `${rng.pick(JP_LAST_NAMES)} ${rng.pick(JP_FIRST_NAMES)}`,
       role,
-      age: rng.int(40, 58),
+      age: role === 'MANAGER' ? rng.int(44, 62) : rng.int(40, 58),
       yearsInTeam: rng.int(1, 5),
       trainingRank,
       analysisRank,
       teachAbilityIds: pickTeachAbilities(role, trainingRank, rng),
-      salary: calcCoachSalary(trainingRank, analysisRank),
+      salary: calcCoachSalary(trainingRank, analysisRank) + (role === 'MANAGER' ? 2500 : 0),
       abroadTrained: false,
     };
   });
 }
 
-/** 既存セーブにコーチ配列がない場合、決定的に補完する */
+/** 既存セーブに監督またはコーチ役職が欠けている場合、決定的に補完する */
 export function ensureTeamCoaches(team: Team, seedOffset = 2026): Coach[] {
-  if (team.coaches && team.coaches.length === 4) {
-    return team.coaches;
+  const existing = team.coaches ?? [];
+  const hasAll = COACH_ROLE_ORDER.every((r) => existing.some((c) => c.role === r));
+  if (hasAll && existing.length === COACH_ROLE_ORDER.length) {
+    return existing;
   }
   let hash = seedOffset;
   for (let i = 0; i < team.id.length; i++) {
     hash = (hash * 31 + team.id.charCodeAt(i)) >>> 0;
   }
-  const coaches = generateInitialCoaches(team.id, new PRNG(hash || 12345));
-  team.coaches = coaches;
-  return coaches;
+  const generated = generateInitialCoaches(team.id, new PRNG(hash || 12345));
+  const merged = COACH_ROLE_ORDER.map(
+    (role) => existing.find((c) => c.role === role) ?? generated.find((c) => c.role === role)!,
+  );
+  team.coaches = merged;
+  return merged;
 }
 
 /** コーチ交代用の候補リストを生成（スカウト設備Lvが高いほど上位ランクが出やすい） */
@@ -418,13 +439,21 @@ export function getCoachBonusForPlayer(
       ? team.coaches.find((c) => c.role === (player.primaryPosition === 'P' ? 'PITCHING' : 'BATTING'))
       : undefined;
 
+  const managerCoach = team.coaches.find((c) => c.role === 'MANAGER');
   const multMain = mainCoach ? COACH_RANK_TRAINING_MULT[mainCoach.trainingRank] : 1.0;
   const multSub = subCoach ? (COACH_RANK_TRAINING_MULT[subCoach.trainingRank] - 1) * 0.4 : 0;
+  const multManager = managerCoach
+    ? (COACH_RANK_TRAINING_MULT[managerCoach.trainingRank] - 1) * 0.25
+    : 0;
   const teachAbilityIds = Array.from(
-    new Set([...(mainCoach?.teachAbilityIds ?? []), ...(subCoach?.teachAbilityIds ?? [])]),
+    new Set([
+      ...(mainCoach?.teachAbilityIds ?? []),
+      ...(subCoach?.teachAbilityIds ?? []),
+      ...(managerCoach?.teachAbilityIds ?? []),
+    ]),
   );
 
-  return { trainingMult: multMain + multSub, teachAbilityIds };
+  return { trainingMult: multMain + multSub + multManager, teachAbilityIds };
 }
 
 /** 球団コーチ陣から、対象選手が「コーチ特能練習」で習得できる特殊能力一覧を返す */

@@ -78,7 +78,7 @@ const PITCHER_FOCUSES: TrainingFocus[] = [
   'COACH_ABILITY',
 ];
 
-type SheetTab = 'MAIN' | 'SUB' | 'GROWTH' | 'PROFILE';
+type SheetTab = 'MAIN' | 'SUB' | 'POTENTIAL' | 'GROWTH' | 'PROFILE';
 
 interface PowerproAbilitySheetProps {
   player: Player;
@@ -107,6 +107,7 @@ export function PowerproAbilitySheet({
   const isPitcher = player.primaryPosition === 'P' && Boolean(player.pitcher);
   const gamesPerSeason = useGameStore((s) => s.game?.config.gamesPerSeason ?? 143);
   const [tab, setTab] = useState<SheetTab>('MAIN');
+  const [potFilter, setPotFilter] = useState<'ALL' | 'LOCKED' | 'UNLOCKED' | 'FAILED'>('ALL');
   const [selectedAbility, setSelectedAbility] = useState<SpecialAbilityDef | null>(null);
 
   const posStyle = getPositionPlateStyle(player.primaryPosition);
@@ -142,25 +143,35 @@ export function PowerproAbilitySheet({
     <div className="overflow-hidden rounded-2xl border-2 border-sky-500/50 bg-slate-900 shadow-2xl">
       {/* 上部タブ */}
       <div className="flex items-center justify-between gap-2 border-b border-slate-800 bg-slate-950/90 px-3 pt-2">
-        <div className="flex gap-1">
+        <div className="flex flex-wrap gap-1">
           {(isPitcher
             ? [
-                { id: 'MAIN' as const, label: '投手能力', activeCls: 'bg-rose-600 text-white' },
-                { id: 'SUB' as const, label: '野手能力', activeCls: 'bg-sky-600 text-white' },
+                { id: 'MAIN' as const, label: '投手', activeCls: 'bg-rose-600 text-white' },
+                { id: 'SUB' as const, label: '野手', activeCls: 'bg-sky-600 text-white' },
+                {
+                  id: 'POTENTIAL' as const,
+                  label: `潜在(${player.potentials?.filter((x) => x.status === 'LOCKED').length ?? 0}/${player.potentials?.length ?? 0})`,
+                  activeCls: 'bg-amber-500 text-slate-950',
+                },
                 { id: 'GROWTH' as const, label: '成長表', activeCls: 'bg-violet-600 text-white' },
-                { id: 'PROFILE' as const, label: '成績・育成', activeCls: 'bg-emerald-600 text-white' },
+                { id: 'PROFILE' as const, label: '成績', activeCls: 'bg-emerald-600 text-white' },
               ]
             : [
-                { id: 'MAIN' as const, label: '野手能力', activeCls: 'bg-sky-600 text-white' },
+                { id: 'MAIN' as const, label: '野手', activeCls: 'bg-sky-600 text-white' },
+                {
+                  id: 'POTENTIAL' as const,
+                  label: `潜在(${player.potentials?.filter((x) => x.status === 'LOCKED').length ?? 0}/${player.potentials?.length ?? 0})`,
+                  activeCls: 'bg-amber-500 text-slate-950',
+                },
                 { id: 'GROWTH' as const, label: '成長表', activeCls: 'bg-violet-600 text-white' },
-                { id: 'PROFILE' as const, label: '成績・育成', activeCls: 'bg-emerald-600 text-white' },
+                { id: 'PROFILE' as const, label: '成績', activeCls: 'bg-emerald-600 text-white' },
               ]
           ).map((t) => (
             <button
               key={t.id}
               type="button"
               onClick={() => setTab(t.id)}
-              className={`rounded-t-lg px-3 py-1.5 text-xs font-black transition ${
+              className={`rounded-t-lg px-2.5 py-1.5 text-[11px] font-black transition sm:px-3 sm:text-xs ${
                 tab === t.id
                   ? t.activeCls
                   : 'bg-slate-800/80 text-slate-400 hover:bg-slate-800 hover:text-slate-200'
@@ -439,6 +450,137 @@ export function PowerproAbilitySheet({
           </div>
         )}
 
+        {/* ================= 潜在能力タブ（④ 独立タブ：最大18個をフィルタ＆一覧表示） ================= */}
+        {tab === 'POTENTIAL' && (() => {
+          const allPots = player.potentials ?? [];
+          const lockedCnt = allPots.filter((x) => x.status === 'LOCKED').length;
+          const unlockedCnt = allPots.filter((x) => x.status === 'UNLOCKED').length;
+          const failedCnt = allPots.filter((x) => x.status === 'FAILED').length;
+          const filteredPots = allPots.filter((x) =>
+            potFilter === 'ALL' ? true : x.status === potFilter,
+          );
+
+          return (
+            <div className="space-y-2">
+              <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl border border-slate-800 bg-slate-950/80 px-2.5 py-2 text-[11px]">
+                <div className="flex items-center gap-1.5">
+                  <AbilityTypeBadge player={player} />
+                  <span className="font-black text-amber-300 tabular-nums">
+                    全{allPots.length}個（開花{unlockedCnt} / 残{lockedCnt}）
+                  </span>
+                </div>
+                <div className="flex gap-1">
+                  {(
+                    [
+                      ['ALL', `全(${allPots.length})`],
+                      ['LOCKED', `未(${lockedCnt})`],
+                      ['UNLOCKED', `済(${unlockedCnt})`],
+                      ['FAILED', `失(${failedCnt})`],
+                    ] as const
+                  ).map(([val, label]) => (
+                    <button
+                      key={val}
+                      type="button"
+                      onClick={() => setPotFilter(val)}
+                      className={`rounded px-1.5 py-0.5 text-[10px] font-black ${
+                        potFilter === val
+                          ? 'bg-amber-400 text-slate-950'
+                          : 'bg-slate-800 text-slate-300'
+                      }`}
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              {filteredPots.length > 0 ? (
+                <div className="grid max-h-[340px] grid-cols-1 gap-1.5 overflow-y-auto overscroll-contain pr-0.5 sm:grid-cols-2">
+                  {filteredPots.map((pot) => {
+                    const prog = getPotentialProgress(player, pot, gamesPerSeason);
+                    const pct = Math.min(
+                      100,
+                      Math.round((prog.current / Math.max(1, prog.target)) * 100),
+                    );
+                    const statLabel = POTENTIAL_STAT_LABELS[pot.rewardStat];
+                    const deadlineParts: string[] = [];
+                    if (pot.maxAge) deadlineParts.push(`${pot.maxAge}歳迄`);
+                    if (pot.maxProYears) deadlineParts.push(`${pot.maxProYears}年目迄`);
+
+                    return (
+                      <div
+                        key={pot.id}
+                        className={`rounded-lg border p-2 text-[11px] ${
+                          pot.status === 'UNLOCKED'
+                            ? 'border-emerald-400/60 bg-emerald-500/15'
+                            : pot.status === 'FAILED'
+                              ? 'border-slate-800 bg-slate-900/50 opacity-60'
+                              : 'border-amber-500/40 bg-slate-950/85'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-1">
+                          <div className="flex min-w-0 items-center gap-1">
+                            <span className="shrink-0 rounded bg-sky-500/20 px-1 py-0.5 text-[9px] font-black text-sky-200">
+                              {statLabel}
+                            </span>
+                            <span className="truncate font-black text-white">{pot.label}</span>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            {pot.hasHiddenChain && (
+                              <span
+                                title="隠れ潜在（重ねアイテム）：開花時に追加上昇"
+                                className="rounded border border-fuchsia-400/60 bg-fuchsia-500/20 px-1 py-0 text-[9px] font-black text-fuchsia-200"
+                              >
+                                ✨隠れ
+                              </span>
+                            )}
+                            {pot.status === 'LOCKED' && (
+                              <span className="rounded bg-slate-800 px-1 py-0 text-[9px] font-black text-amber-300">
+                                +?
+                              </span>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="mt-1 flex items-center justify-between text-[10px] text-slate-300">
+                          <span>{pot.conditionLabel}</span>
+                          {deadlineParts.length > 0 && (
+                            <span className="text-slate-400">{deadlineParts.join('/')}</span>
+                          )}
+                        </div>
+
+                        {pot.status === 'UNLOCKED' ? (
+                          <div className="mt-1 font-black text-emerald-300">
+                            ✓ {pot.unlockedSummary ?? `${statLabel}UP`}
+                          </div>
+                        ) : pot.status === 'FAILED' ? (
+                          <div className="mt-1 font-bold text-rose-400">× 期限切れ</div>
+                        ) : (
+                          <div className="mt-1 flex items-center gap-2">
+                            <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-slate-800">
+                              <div
+                                className="h-full rounded-full bg-amber-400"
+                                style={{ width: `${pct}%` }}
+                              />
+                            </div>
+                            <span className="shrink-0 text-[9px] font-bold tabular-nums text-slate-400">
+                              {prog.current}/{prog.target}
+                            </span>
+                          </div>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              ) : (
+                <div className="py-6 text-center text-xs text-slate-500">
+                  該当する潜在能力はありません
+                </div>
+              )}
+            </div>
+          );
+        })()}
+
         {/* ================= 成長表タブ（パワプロ式：開始時 ➔ 現在の比較） ================= */}
         {tab === 'GROWTH' && (() => {
           const init = player.initialAbilities ?? {
@@ -484,110 +626,16 @@ export function PowerproAbilitySheet({
                     <AbilityTypeBadge player={player} />
                     <GrowthPhaseBadge player={player} showType showArrows />
                     <span className="text-[11px] font-bold text-slate-300 tabular-nums">
-                      全盛期目安: <strong className="text-amber-300">{growthInfo.peakRangeLabel}</strong>
+                      全盛期: <strong className="text-amber-300">{growthInfo.peakRangeLabel}</strong>
                     </span>
                   </div>
                   <span className="text-[10px] text-slate-400">
-                    基準：{init.recordedYear}年 ➔ 現在
+                    {init.recordedYear}年 ➔ 現在
                   </span>
                 </div>
                 <p className="mt-1 text-[11px] text-slate-400">
-                  {player.abilityType ? `${ABILITY_TYPE_META[player.abilityType].summary}。` : ''}
-                  {growthInfo.advice}
+                  {player.abilityType ? ABILITY_TYPE_META[player.abilityType].summary : growthInfo.advice}
                 </p>
-              </div>
-
-              {/* パワプロ2026準拠：潜在能力アイテム一覧（条件・期限・隠れ潜在対応） */}
-              <div className="rounded-xl border border-amber-500/35 bg-slate-950/80 p-2.5">
-                <div className="flex items-center justify-between text-[11px]">
-                  <span className="flex items-center gap-1 font-black text-amber-300">
-                    <Sparkles className="h-3.5 w-3.5" />
-                    潜在能力（{player.potentials?.length ?? 0}）
-                  </span>
-                  <span className="text-[10px] text-slate-400">期限内達成で開花</span>
-                </div>
-                {player.potentials && player.potentials.length > 0 ? (
-                  <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
-                    {player.potentials.map((pot) => {
-                      const prog = getPotentialProgress(player, pot, gamesPerSeason);
-                      const pct = Math.min(100, Math.round((prog.current / Math.max(1, prog.target)) * 100));
-                      const statLabel = POTENTIAL_STAT_LABELS[pot.rewardStat];
-                      const deadlineParts: string[] = [];
-                      if (pot.maxAge) deadlineParts.push(`${pot.maxAge}歳まで`);
-                      if (pot.maxProYears) deadlineParts.push(`プロ${pot.maxProYears}年目まで`);
-                      return (
-                        <div
-                          key={pot.id}
-                          className={`rounded-lg border p-2 text-[11px] ${
-                            pot.status === 'UNLOCKED'
-                              ? 'border-emerald-400/60 bg-emerald-500/15'
-                              : pot.status === 'FAILED'
-                                ? 'border-slate-800 bg-slate-900/50 opacity-60'
-                                : 'border-amber-500/40 bg-slate-900/90'
-                          }`}
-                        >
-                          <div className="flex items-center justify-between gap-1">
-                            <div className="flex min-w-0 items-center gap-1">
-                              <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[9px] font-black text-sky-200">
-                                {statLabel}潜在
-                              </span>
-                              <span className="truncate font-black text-white">{pot.label}</span>
-                            </div>
-                            <div className="flex shrink-0 items-center gap-1">
-                              {pot.hasHiddenChain && (
-                                <span
-                                  title="隠れ潜在（重ねアイテム）：開花時に追加の潜在効果が同時発動！"
-                                  className="rounded border border-fuchsia-400/60 bg-fuchsia-500/20 px-1 py-0.5 text-[9px] font-black text-fuchsia-200"
-                                >
-                                  ✨隠れ潜在
-                                </span>
-                              )}
-                              {pot.status === 'LOCKED' && (
-                                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-black text-amber-300">
-                                  +?
-                                </span>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="mt-1 flex items-center justify-between text-[10px] text-slate-300">
-                            <span>条件: {pot.conditionLabel}</span>
-                            {deadlineParts.length > 0 && (
-                              <span className="text-slate-400">期限: {deadlineParts.join(' / ')}</span>
-                            )}
-                          </div>
-
-                          {pot.status === 'UNLOCKED' ? (
-                            <div className="mt-1 font-black text-emerald-300">
-                              ✓ 開花済：{pot.unlockedSummary ?? `${statLabel}UP`}
-                            </div>
-                          ) : pot.status === 'FAILED' ? (
-                            <div className="mt-1 font-bold text-rose-400">× 期限切れ失敗</div>
-                          ) : (
-                            <div className="mt-1.5">
-                              <div className="flex justify-between text-[9px] tabular-nums text-slate-400">
-                                <span>進捗</span>
-                                <span>
-                                  {prog.current} / {prog.target}
-                                </span>
-                              </div>
-                              <div className="mt-0.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
-                                <div
-                                  className="h-full rounded-full bg-amber-400"
-                                  style={{ width: `${pct}%` }}
-                                />
-                              </div>
-                            </div>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                ) : (
-                  <p className="mt-1.5 text-[11px] text-slate-500">
-                    現在保有している潜在能力はありません。
-                  </p>
-                )}
               </div>
 
               {isPitcher && player.pitcher && init.pitcher ? (

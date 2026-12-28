@@ -657,6 +657,8 @@ export function startNextSeason(inputState: GameState): GameState {
   state.postseason = [];
   state.offseason = undefined;
   state.seed = rng.getSeed();
+  // 新シーズン開幕と同時にシーズン中トレード・新外国人獲得市場を初期化
+  ensureOffseasonState(state);
 
   pushNews(state, {
     year: nextYear,

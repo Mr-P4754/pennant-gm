@@ -323,9 +323,9 @@ describe('Phase 2: ライブ観戦・簡易采配・特殊能力・育成検証'
     expect(facRes.ok).toBe(true);
     expect(team.facilities.training).toBe(2);
 
-    // 4. コーチ海外留学（育成/分析ランクUP・特能追加・再留学不可）
+    // 4. 監督・コーチ海外留学（育成/分析ランクUP・特能追加・再留学不可）
     const coaches = ensureTeamCoaches(team);
-    expect(coaches.length).toBe(4);
+    expect(coaches.length).toBe(5);
     const c0 = coaches[0];
     const abRes = trainCoachAbroadInTeam(team, c0.id, new PRNG(42));
     expect(abRes.ok).toBe(true);

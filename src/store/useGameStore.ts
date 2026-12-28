@@ -25,6 +25,7 @@ import {
 } from '../engine/growth';
 import {
   advanceOffseasonStage,
+  commitContractDecisions,
   ensureOffseasonState,
   executeTradeProposal,
   finishDraftConference,
@@ -36,6 +37,7 @@ import {
   signForeignCandidate,
   signFreeAgentPlayer,
   submitUserDraftPick,
+  type ContractBatchPlan,
 } from '../engine/offseason';
 import { retirePlayerAndOptionalCoach } from '../engine/records';
 import { ensurePlayerTypeAndPotentials } from '../engine/potential';
@@ -145,6 +147,19 @@ interface GameStoreState {
   ) => Promise<{ ok: boolean; agreed: boolean; message: string }>;
   releasePlayer: (playerId: string) => Promise<{ ok: boolean; message: string }>;
   renewAllContracts: () => Promise<number>;
+  /** 契約更改の全体決定（更改・自由契約・監督/コーチ転身・首脳陣交代を一括確定） */
+  commitAllContracts: (
+    plans: ContractBatchPlan[],
+    coachChanges?: Coach[],
+  ) => Promise<{
+    ok: boolean;
+    renewedCount: number;
+    releasedCount: number;
+    convertedCount: number;
+    coachChangedCount: number;
+    holdoutIds: string[];
+    message: string;
+  }>;
   offerFaContract: (
     playerId: string,
     offerSalary: number,
@@ -192,7 +207,7 @@ function ensureInitialAbilities(state: GameState): boolean {
     }
   }
   for (const team of Object.values(state.teams)) {
-    if (!team.coaches || team.coaches.length < 4) {
+    if (!team.coaches || team.coaches.length < 5) {
       ensureTeamCoaches(team, state.year);
       patched = true;
     }
@@ -801,6 +816,38 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     await saveGameToDB(next);
     set({ game: next, error: null });
     return count;
+  },
+
+  commitAllContracts: async (plans, coachChanges = []) => {
+    const current = get().game;
+    if (!current) {
+      return {
+        ok: false,
+        renewedCount: 0,
+        releasedCount: 0,
+        convertedCount: 0,
+        coachChangedCount: 0,
+        holdoutIds: [],
+        message: 'ゲームが読み込まれていません',
+      };
+    }
+    const next = structuredClone(current);
+    const res = commitContractDecisions(next, plans, coachChanges);
+    if (!res.ok) {
+      set({ error: res.message });
+      return res;
+    }
+    next.news.unshift({
+      id: `contracts_commit_${Date.now()}`,
+      year: next.year,
+      dateLabel: '契約更改',
+      category: 'SYSTEM',
+      title: res.message,
+    });
+    if (next.news.length > 80) next.news.length = 80;
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+    return res;
   },
 
   offerFaContract: async (playerId, offerSalary) => {

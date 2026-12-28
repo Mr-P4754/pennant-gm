@@ -9,12 +9,15 @@ import {
 import { createNewGameState } from '../../src/engine/generator';
 import {
   applyOffseasonGrowthAndAging,
+  ensureTeamCoaches,
+  generateCoachCandidates,
   getAbilityDiminishingFactor,
   getCoachBonusForPlayer,
   getPitchLevelDiminishingFactor,
   processDailyConditionAndTraining,
 } from '../../src/engine/growth';
 import {
+  commitContractDecisions,
   ensureOffseasonState,
   executeTradeProposal,
   generateDraftProspects,
@@ -24,7 +27,9 @@ import {
 import {
   evaluatePlayerPotentialsAfterGame,
   expirePotentialsOnSeasonEnd,
+  generateInitialPotentials,
   getAbilityTypeTrainingMultiplier,
+  rollPotentialCountForRank,
 } from '../../src/engine/potential';
 import { PRNG } from '../../src/engine/prng';
 import type { GameBoxScore } from '../../src/types/match';
@@ -269,18 +274,22 @@ describe('2026ペナント新仕様検証（成長幅・潜在能力・能力タ
     expect(initStatus.pitchers).toBeLessThanOrEqual(3);
     expect(initStatus.batters).toBeLessThanOrEqual(3);
 
-    // 2軍の日本人選手2名を外国人投手・外国人野手に書き換えて上限テスト
-    const niPitchers = getTeamPlayers('TKY', state.players).filter(
-      (p) => p.primaryPosition === 'P' && p.rosterStatus === 'NI_GUN' && !p.isForeign,
-    );
-    const niBatters = getTeamPlayers('TKY', state.players).filter(
-      (p) => p.primaryPosition !== 'P' && p.rosterStatus === 'NI_GUN' && !p.isForeign,
-    );
+    // テスト用に1軍外国人をちょうど4名（投2・野2）に揃える
+    const teamAll = getTeamPlayers('TKY', state.players);
+    const ichiAll = teamAll.filter((p) => p.rosterStatus === 'ICHI_GUN');
+    for (const p of teamAll) p.isForeign = false;
+    const ichiPs = ichiAll.filter((p) => p.primaryPosition === 'P');
+    const ichiBs = ichiAll.filter((p) => p.primaryPosition !== 'P');
+    ichiPs[0].isForeign = true;
+    ichiPs[1].isForeign = true;
+    ichiBs[0].isForeign = true;
+    ichiBs[1].isForeign = true;
+
+    const niPitchers = teamAll.filter((p) => p.primaryPosition === 'P' && p.rosterStatus === 'NI_GUN');
+    const niBatters = teamAll.filter((p) => p.primaryPosition !== 'P' && p.rosterStatus === 'NI_GUN');
 
     // 1軍に空き枠を作る（1軍日本人野手を2名降格）
-    const ichiJpBatters = getTeamPlayers('TKY', state.players).filter(
-      (p) => p.primaryPosition !== 'P' && p.rosterStatus === 'ICHI_GUN' && !p.isForeign,
-    );
+    const ichiJpBatters = ichiBs.filter((p) => !p.isForeign);
     toggleRosterStatusInTeam(team, state.players, ichiJpBatters[0].id);
     toggleRosterStatusInTeam(team, state.players, ichiJpBatters[1].id);
 
@@ -399,5 +408,127 @@ describe('2026ペナント新仕様検証（成長幅・潜在能力・能力タ
     expect(avgBatter.batter.contact).toBeGreaterThan(40);
     expect(avgBatter.batter.speed).toBeGreaterThan(42);
     expect(avgBatter.batter.power).toBe(80);
+  });
+
+  it('③⑤ 初期ランク別潜在個数（S:最大5 / D:基準9 / G:最大18・±2変動）と開幕直後のシーズン中補強が正常動作する', () => {
+    const rng = new PRNG(20261229);
+    const sCounts = Array.from({ length: 40 }, () => rollPotentialCountForRank('S', rng));
+    const dCounts = Array.from({ length: 60 }, () => rollPotentialCountForRank('D', rng));
+    const gCounts = Array.from({ length: 40 }, () => rollPotentialCountForRank('G', rng));
+
+    expect(Math.max(...sCounts)).toBeLessThanOrEqual(5);
+    expect(Math.min(...sCounts)).toBeGreaterThanOrEqual(1);
+    expect(Math.min(...dCounts)).toBeGreaterThanOrEqual(7);
+    expect(Math.max(...dCounts)).toBeLessThanOrEqual(11);
+    const dAvg = dCounts.reduce((s, n) => s + n, 0) / dCounts.length;
+    expect(dAvg).toBeGreaterThanOrEqual(8.2);
+    expect(dAvg).toBeLessThanOrEqual(9.8);
+    // 同ランクでも±2でバリエーションが発生する
+    expect(new Set(dCounts).size).toBeGreaterThanOrEqual(3);
+    expect(Math.max(...gCounts)).toBeLessThanOrEqual(18);
+    expect(Math.min(...gCounts)).toBeGreaterThanOrEqual(14);
+
+    // 新規ゲーム直後（シーズン開幕初日）にそのまま外国人獲得・トレードが実行可能
+    const state = createNewGameState(
+      { gamesPerSeason: 143, bankruptcyMode: 'penalty', autoRosterForUser: false },
+      'HRS',
+      'inseason_day1',
+      20261230,
+    );
+    expect(state.offseason).toBeDefined();
+    expect(state.offseason!.foreignCandidates.length).toBe(10);
+
+    // ランクGの仮想野手に最大18個まで重複なしで生成できること
+    const lowBatter = structuredClone(
+      getTeamPlayers('HRS', state.players).find((p) => p.primaryPosition !== 'P')!,
+    );
+    lowBatter.batter = {
+      trajectory: 1,
+      contact: 25,
+      power: 25,
+      speed: 25,
+      arm: 25,
+      fielding: 25,
+      catching: 25,
+    };
+    const lowPots = generateInitialPotentials(lowBatter, new PRNG(1234), { forceCount: 18 });
+    expect(lowPots.length).toBe(18);
+
+    // シーズン初日に新外国人選手獲得がそのまま通る
+    state.teams.HRS.finance.funds = 500000;
+    const signRes = signForeignCandidate(state, state.offseason!.foreignCandidates[0].id);
+    expect(signRes.ok).toBe(true);
+  });
+
+  it('契約更改一括確定：監督含む5役職補完と更改・自由契約・監督転身・外部コーチ交代が一括反映される', () => {
+    const state = createNewGameState(
+      { gamesPerSeason: 60, bankruptcyMode: 'penalty', autoRosterForUser: false },
+      'HRS',
+      'contract_batch',
+      20261231,
+    );
+    const team = state.teams.HRS;
+    team.finance.funds = 500000;
+
+    // 初期状態で監督(MANAGER)含む5役職が揃っている
+    expect(team.coaches?.length).toBe(5);
+    expect(team.coaches?.some((c) => c.role === 'MANAGER')).toBe(true);
+
+    // 旧セーブ互換：4コーチのみの配列からでも監督が自動補完される
+    team.coaches = team.coaches!.filter((c) => c.role !== 'MANAGER');
+    expect(team.coaches.length).toBe(4);
+    const repaired = ensureTeamCoaches(team, state.year);
+    expect(repaired.length).toBe(5);
+    expect(repaired[0].role).toBe('MANAGER');
+
+    // ストーブリーグ契約更改フェーズを準備
+    state.phase = 'OFF_SEASON';
+    const off = ensureOffseasonState(state, true);
+    off.stage = 'CONTRACTS';
+
+    const roster = getTeamPlayers('HRS', state.players).filter((p) => !p.isRetired);
+    // 支配下36名を下回る大量自由契約は拒否され、1人も消えない
+    const tooManyRelease = roster.map((p, idx) => ({
+      playerId: p.id,
+      action: idx < roster.length - 30 ? ('RELEASE' as const) : ('RENEW' as const),
+      offerSalary: p.salary,
+    }));
+    const blocked = commitContractDecisions(state, tooManyRelease, []);
+    expect(blocked.ok).toBe(false);
+    expect(getTeamPlayers('HRS', state.players).filter((p) => !p.isRetired).length).toBe(roster.length);
+
+    // 正常な一括プラン：ベテランを監督へ転身＋1名自由契約＋残り全員を十分額で更改＋投手コーチを外部交代
+    const veteran = roster[0];
+    veteran.age = 34;
+    const releaseTarget = roster[1];
+    const extPitchingCoach = generateCoachCandidates('PITCHING', 3, 77777, 1)[0];
+    const fundsBefore = team.finance.funds;
+
+    const validPlans = roster.map((p) => {
+      if (p.id === veteran.id) {
+        return { playerId: p.id, action: 'TO_COACH' as const, coachRole: 'MANAGER' as const };
+      }
+      if (p.id === releaseTarget.id) {
+        return { playerId: p.id, action: 'RELEASE' as const };
+      }
+      return { playerId: p.id, action: 'RENEW' as const, offerSalary: Math.round(p.salary * 1.4) + 500 };
+    });
+
+    const committed = commitContractDecisions(state, validPlans, [extPitchingCoach]);
+    expect(committed.ok).toBe(true);
+    expect(committed.convertedCount).toBe(1);
+    expect(committed.releasedCount).toBe(1);
+    expect(committed.coachChangedCount).toBe(1);
+    expect(committed.holdoutIds.length).toBe(0);
+    expect(committed.renewedCount).toBe(roster.length - 2);
+
+    // 転身選手が引退して監督に就任している
+    expect(state.players[veteran.id].isRetired).toBe(true);
+    expect(team.coaches?.find((c) => c.role === 'MANAGER')?.name).toBe(veteran.name);
+    // 外部投手コーチが就任し契約金が差し引かれている
+    expect(team.coaches?.find((c) => c.role === 'PITCHING')?.id).toBe(extPitchingCoach.id);
+    expect(team.finance.funds).toBe(fundsBefore - Math.round(extPitchingCoach.salary * 0.5));
+    // 自由契約選手は自球団を離れている
+    expect(state.players[releaseTarget.id].teamId).not.toBe('HRS');
   });
 });

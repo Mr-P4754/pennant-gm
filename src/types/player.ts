@@ -31,15 +31,21 @@ export type PotentialTriggerType =
   | 'FIRST_HR'
   | 'SEASON_HITS'
   | 'SEASON_HR'
+  | 'SEASON_RBI'
   | 'SEASON_SB'
   | 'SEASON_PA'
+  | 'SEASON_GAMES_B'
   | 'CAREER_HITS'
+  | 'CAREER_HR'
   | 'FIRST_WIN'
   | 'FIRST_SAVE_HOLD'
   | 'SEASON_IP'
   | 'SEASON_SO'
   | 'SEASON_WINS'
-  | 'SEASON_GAMES_P';
+  | 'SEASON_SAVE_HOLD'
+  | 'SEASON_GAMES_P'
+  | 'CAREER_SO'
+  | 'CAREER_WINS';
 
 /** 潜在能力で上昇する能力系統（クリア前から種類は可視、上昇量は開花後に開示） */
 export type PotentialRewardStat =
@@ -246,6 +252,8 @@ export interface Player {
   abilityType?: AbilityType;
   /** 潜在能力アイテム一覧（条件達成で開花、期限超過で失敗） */
   potentials?: PotentialItem[];
+  /** 潜在能力スキーマ世代（2 = 初期ランク別5〜18個仕様） */
+  potentialsVersion?: number;
   potential: number;
   trainingFocus: TrainingFocus;
   /** サブポジ／守備適性アップ練習の指定ポジション */

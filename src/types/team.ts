@@ -58,8 +58,8 @@ export interface TeamFinance {
   targetRank: number;
 }
 
-/** コーチ役職（パワプロペナント準拠4部門） */
-export type CoachRole = 'PITCHING' | 'BATTING' | 'FIELDING' | 'FARM';
+/** 首脳陣・コーチ役職（監督＋パワプロペナント準拠4部門） */
+export type CoachRole = 'MANAGER' | 'PITCHING' | 'BATTING' | 'FIELDING' | 'FARM';
 
 /** コーチ能力ランク */
 export type CoachRank = 'S' | 'A' | 'B' | 'C' | 'D';

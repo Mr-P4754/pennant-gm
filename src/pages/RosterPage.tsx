@@ -481,7 +481,7 @@ export function RosterPage() {
   const [quickTrainPlayerId, setQuickTrainPlayerId] = useState<string | null>(null);
   // 一括練習指示モーダル状態
   const [bulkModalOpen, setBulkModalOpen] = useState<boolean>(false);
-  const [bulkScope, setBulkScope] = useState<'CURRENT' | 'ALL_P' | 'ALL_B' | 'YOUNG'>('CURRENT');
+  const [bulkScope, setBulkScope] = useState<'ALL' | 'CURRENT' | 'ALL_P' | 'ALL_B' | 'YOUNG'>('ALL');
   const [bulkFocus, setBulkFocus] = useState<TrainingFocus | 'AUTO_SMART'>('AUTO_SMART');
   const [bulkTargetPos, setBulkTargetPos] = useState<TrainingTargetPosition>('OF');
   const [bulkTargetPitch, setBulkTargetPitch] = useState<PitchCategory>('FORK');
@@ -2435,13 +2435,15 @@ export function RosterPage() {
          ======================================================================== */}
       {bulkModalOpen && (() => {
         const targetPlayers =
-          bulkScope === 'CURRENT'
-            ? listPlayers
-            : bulkScope === 'ALL_P'
-              ? allTeamPlayers.filter((p) => p.primaryPosition === 'P')
-              : bulkScope === 'ALL_B'
-                ? allTeamPlayers.filter((p) => p.primaryPosition !== 'P')
-                : allTeamPlayers.filter((p) => p.rosterStatus === 'NI_GUN' && p.age <= 25);
+          bulkScope === 'ALL'
+            ? allTeamPlayers
+            : bulkScope === 'CURRENT'
+              ? listPlayers
+              : bulkScope === 'ALL_P'
+                ? allTeamPlayers.filter((p) => p.primaryPosition === 'P')
+                : bulkScope === 'ALL_B'
+                  ? allTeamPlayers.filter((p) => p.primaryPosition !== 'P')
+                  : allTeamPlayers.filter((p) => p.rosterStatus === 'NI_GUN' && p.age <= 25);
 
         const scopeHasPitcher = targetPlayers.some((p) => p.primaryPosition === 'P');
         const scopeHasBatter = targetPlayers.some((p) => p.primaryPosition !== 'P');
@@ -2475,7 +2477,8 @@ export function RosterPage() {
                   <div className="mb-1.5 text-[11px] font-bold text-slate-400">1. 対象グループ</div>
                   <div className="grid grid-cols-2 gap-1.5">
                     {[
-                      { id: 'CURRENT' as const, label: `現在表示中 (${listPlayers.length}名)` },
+                      { id: 'ALL' as const, label: `選手全員 (${allTeamPlayers.length}名)` },
+                      { id: 'CURRENT' as const, label: `表示中 (${listPlayers.length}名)` },
                       {
                         id: 'ALL_P' as const,
                         label: `投手全員 (${allTeamPlayers.filter((p) => p.primaryPosition === 'P').length}名)`,
@@ -2494,9 +2497,11 @@ export function RosterPage() {
                         type="button"
                         onClick={() => {
                           setBulkScope(s.id);
-                          setBulkFocus('AUTO_SMART');
+                          setBulkFocus('AUTO_WEAKNESS');
                         }}
-                        className={`rounded-lg border px-2 py-2 text-xs font-bold ${
+                        className={`rounded-lg border px-2 py-1.5 text-xs font-bold ${
+                          s.id === 'ALL' ? 'col-span-2' : ''
+                        } ${
                           bulkScope === s.id
                             ? 'border-emerald-400 bg-emerald-500/20 text-white'
                             : 'border-slate-800 bg-slate-950/70 text-slate-300'

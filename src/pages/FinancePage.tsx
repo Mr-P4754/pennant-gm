@@ -14,7 +14,11 @@ import {
   UserCog,
   Users,
 } from 'lucide-react';
-import { GrowthPhaseBadge, PlayerNamePlate, PowerproRankLetter } from '../components/player/PowerproVisuals';
+import {
+  PlayerMarketBrowser,
+  type MarketRowItem,
+} from '../components/offseason/PlayerMarketBrowser';
+import { PowerproRankLetter } from '../components/player/PowerproVisuals';
 import { SPECIAL_ABILITY_MAP } from '../data/abilities';
 import { getTeamPlayers } from '../engine/aiManager';
 import { isInDeficitPenalty } from '../engine/finance';
@@ -28,7 +32,7 @@ import {
   MAX_WINTER_LEAGUE_PER_YEAR,
   WINTER_LEAGUES,
 } from '../engine/growth';
-import { calcPlayerOverall, formatMoney, getShortPlayerName, isOutfieldPosition, POSITION_LABELS } from '../engine/rank';
+import { calcPlayerOverall, formatMoney } from '../engine/rank';
 import { getAcquisitionDeadlineStatus } from '../engine/offseason';
 import { useGameStore } from '../store/useGameStore';
 import { useUIStore } from '../store/useUIStore';
@@ -57,7 +61,7 @@ export function FinancePage() {
   const openPlayerModal = useUIStore((s) => s.openPlayerModal);
 
   const [tab, setTab] = useState<FinanceTab>('OVERVIEW');
-  const [selectedCoachRole, setSelectedCoachRole] = useState<CoachRole>('PITCHING');
+  const [selectedCoachRole, setSelectedCoachRole] = useState<CoachRole>('MANAGER');
   const [candidateRefreshNonce, setCandidateRefreshNonce] = useState(0);
   const [selectedLeagueId, setSelectedLeagueId] = useState<WinterLeagueId>('ASIA');
   const [lastWlResult, setLastWlResult] = useState<string | null>(null);
@@ -67,7 +71,7 @@ export function FinancePage() {
 
   const coachCandidates = useMemo(() => {
     if (!game || !team) return [];
-    const roleOffset = { PITCHING: 11, BATTING: 23, FIELDING: 37, FARM: 53 }[selectedCoachRole];
+    const roleOffset = { MANAGER: 5, PITCHING: 11, BATTING: 23, FIELDING: 37, FARM: 53 }[selectedCoachRole];
     const seed = game.year * 1009 + roleOffset * 97 + candidateRefreshNonce * 7919;
     return generateCoachCandidates(selectedCoachRole, scoutingLv, seed, 4);
   }, [game, team, selectedCoachRole, scoutingLv, candidateRefreshNonce]);
@@ -143,7 +147,7 @@ export function FinancePage() {
           <div className="flex items-center gap-0.5 rounded-lg border border-slate-800 bg-slate-900 p-0.5">
             {[
               { id: 'OVERVIEW' as const, label: '経営・設備', icon: Building2 },
-              { id: 'COACHES' as const, label: 'コーチ', icon: UserCog },
+              { id: 'COACHES' as const, label: '首脳陣', icon: UserCog },
               { id: 'WINTER_LEAGUE' as const, label: `WL(${wlRemaining})`, icon: Plane },
             ].map((t) => {
               const Icon = t.icon;
@@ -178,8 +182,14 @@ export function FinancePage() {
         </div>
       </div>
 
-      {/* コンテンツ単一スクロール領域 */}
-      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pr-0.5">
+      {/* コンテンツ領域：WLタブ時は1画面固定（表内単一スクロール）、それ以外は本体単一スクロール */}
+      <div
+        className={
+          tab === 'WINTER_LEAGUE'
+            ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
+            : 'min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pr-0.5'
+        }
+      >
 
       {inDeficit && (
         <div className="flex items-center gap-2 rounded-xl border border-red-500/40 bg-red-500/15 px-3 py-2 text-xs font-bold text-red-200">
@@ -394,12 +404,12 @@ export function FinancePage() {
           タブ2: コーチ陣管理（育成力・分析力・指導特能・交代雇用・海外留学）
          ======================================================================== */}
       {tab === 'COACHES' && (
-        <div className="space-y-3">
+        <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto pr-0.5">
           <div className="rounded-xl border border-sky-500/35 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-100">
-            育成力＝練習効率 ／ 分析力＝弱点克服・特能習得 ／ 海外留学({formatMoney(COACH_ABROAD_COST)})で強化
+            監督・コーチ5名の育成力・分析力で練習効率UP ／ 海外留学({formatMoney(COACH_ABROAD_COST)})で強化（交代・選手転身は契約更改でも可能）
           </div>
 
-          {/* 現在の球団コーチ4名 */}
+          {/* 現在の球団監督・コーチ5名 */}
           <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
             {coaches.map((coach) => {
               const isSelectedRole = selectedCoachRole === coach.role;
@@ -567,168 +577,152 @@ export function FinancePage() {
       )}
 
           {/* ========================================================================
-              タブ3: ウィンターリーグ（12月中旬ストーブリーグ日程で実施・ここでは解放状況＆適格選手確認）
+              タブ3: ウィンターリーグ（① 能力・年齢の一覧表型UI）
              ======================================================================== */}
-          {tab === 'WINTER_LEAGUE' && (
-            <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-3 py-2 text-xs text-cyan-100">
-                <strong className="text-cyan-300">ウィンターリーグ（12月下旬・年最大4名）</strong>
-                {game.phase === 'OFF_SEASON' && game.offseason?.stage === 'WINTER_LEAGUE' ? (
-                  <Link
-                    to="/offseason"
-                    className="inline-flex h-9 items-center gap-1 rounded-lg bg-cyan-400 px-3 text-xs font-black text-slate-950 hover:bg-cyan-300"
-                  >
-                    <Plane className="h-3.5 w-3.5" />
-                    今すぐストーブリーグで派遣する
-                  </Link>
-                ) : (
-                  <div className="rounded-lg border border-cyan-400/50 bg-slate-950/80 px-3 py-1.5 text-center tabular-nums">
-                    <div className="text-[10px] text-cyan-300">今季 残派遣枠</div>
-                    <div className="text-base font-black text-white">
-                      {wlRemaining} / {MAX_WINTER_LEAGUE_PER_YEAR}名
-                    </div>
+          {tab === 'WINTER_LEAGUE' && (() => {
+            const isWlStage =
+              game.phase === 'OFF_SEASON' && game.offseason?.stage === 'WINTER_LEAGUE';
+            const wlItems: MarketRowItem[] = wlCandidates.map(({ player: p, elig }, idx) => ({
+              id: p.id,
+              player: p,
+              isCompleted: !elig.eligible,
+              primarySortScore: idx,
+              costValue: selectedLeague.cost,
+              subtitle: (
+                <span>
+                  {elig.eligible
+                    ? `派遣可（${selectedLeague.name}：${selectedLeague.effectSummary}）`
+                    : `対象外：${elig.reason}`}
+                </span>
+              ),
+              leftBadge: elig.eligible ? (
+                <PowerproRankLetter value={calcPlayerOverall(p)} />
+              ) : (
+                <span className="rounded bg-slate-800 px-1 py-0.5 text-[9px] font-black text-slate-500">
+                  外
+                </span>
+              ),
+              rightLabel: elig.eligible ? (
+                <span className="text-[10px] font-black text-cyan-300">可</span>
+              ) : (
+                <span className="truncate text-[9px] font-bold text-slate-500">
+                  {elig.reason?.slice(0, 4) ?? '不可'}
+                </span>
+              ),
+            }));
+
+            return (
+              <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden">
+                <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-2.5 py-1.5 text-xs text-cyan-100">
+                  <strong className="text-cyan-300">
+                    ウィンターL（12月下旬・残{wlRemaining}/{MAX_WINTER_LEAGUE_PER_YEAR}名）
+                  </strong>
+                  {isWlStage ? (
+                    <Link
+                      to="/offseason"
+                      className="inline-flex h-7 items-center gap-1 rounded-lg bg-cyan-400 px-2.5 text-[11px] font-black text-slate-950 hover:bg-cyan-300"
+                    >
+                      <Plane className="h-3.5 w-3.5" />
+                      ストーブリーグへ
+                    </Link>
+                  ) : (
+                    <span className="text-[10px] text-cyan-200/80">
+                      {selectedLeague.name}（{formatMoney(selectedLeague.cost)}）
+                    </span>
+                  )}
+                </div>
+
+                {lastWlResult && (
+                  <div className="flex shrink-0 items-center gap-1.5 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 py-1.5 text-[11px] font-bold text-amber-200">
+                    <Sparkles className="h-3.5 w-3.5 shrink-0 text-amber-300" />
+                    <span className="truncate">{lastWlResult}</span>
                   </div>
                 )}
-              </div>
 
-          {lastWlResult && (
-            <div className="flex items-center gap-2 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3.5 py-2.5 text-xs font-bold text-amber-200">
-              <Sparkles className="h-4 w-4 shrink-0 text-amber-300" />
-              <span>{lastWlResult}</span>
-            </div>
-          )}
+                <div className="grid shrink-0 grid-cols-4 gap-1 sm:grid-cols-7">
+                  {WINTER_LEAGUES.map((lg) => {
+                    const unlocked = lg.isUnlocked(team, game.year);
+                    const selected = selectedLeagueId === lg.id;
+                    return (
+                      <button
+                        key={lg.id}
+                        type="button"
+                        onClick={() => setSelectedLeagueId(lg.id)}
+                        className={`rounded-lg border px-1.5 py-1 text-left transition ${
+                          selected
+                            ? 'border-emerald-400 bg-emerald-500/20 ring-1 ring-emerald-400'
+                            : unlocked
+                              ? 'border-slate-800 bg-slate-900/90'
+                              : 'border-slate-800/70 bg-slate-950/60 opacity-50'
+                        }`}
+                      >
+                        <div className="flex items-center justify-between gap-0.5 text-[10px] font-black">
+                          <span className="truncate text-white">
+                            {lg.name.replace('リーグ', '')}
+                          </span>
+                          <span className="text-[9px] text-amber-300">
+                            {lg.cost >= 10000 ? `${(lg.cost / 10000).toFixed(1)}億` : `${lg.cost}万`}
+                          </span>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
 
-          {/* 7リーグ選択グリッド */}
-          <section className="space-y-2">
-            <h2 className="text-xs font-black text-slate-300">1. 派遣先リーグを選択</h2>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {WINTER_LEAGUES.map((lg) => {
-                const unlocked = lg.isUnlocked(team, game.year);
-                const selected = selectedLeagueId === lg.id;
-                return (
-                  <button
-                    key={lg.id}
-                    type="button"
-                    onClick={() => setSelectedLeagueId(lg.id)}
-                    className={`rounded-xl border p-3 text-left transition ${
-                      selected
-                        ? 'border-emerald-400 bg-emerald-500/15 ring-1 ring-emerald-400'
-                        : unlocked
-                          ? 'border-slate-800 bg-slate-900/90 hover:border-slate-600'
-                          : 'border-slate-800/70 bg-slate-950/60 opacity-65'
-                    }`}
-                  >
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="text-xs font-black text-white">{lg.name}</span>
-                      <span className="text-[11px] font-black tabular-nums text-amber-300">
-                        {formatMoney(lg.cost)}
-                      </span>
-                    </div>
-                    <p className="mt-1 text-[11px] text-sky-200">{lg.effectSummary}</p>
-                    <div className="mt-1.5 flex items-center justify-between text-[10px]">
-                      <span className={unlocked ? 'text-emerald-300 font-bold' : 'text-rose-300 font-bold'}>
-                        {unlocked ? '✓ 解放済' : `🔒 ${lg.unlockHint}`}
-                      </span>
-                      <span className="text-slate-400">
-                        基本ケガ率 {Math.round(lg.baseInjuryRisk * 100)}%
-                      </span>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          {/* 派遣対象選手一覧 */}
-          <section className="space-y-2">
-            <h2 className="text-xs font-black text-slate-300">
-              2. 選手を選んで「{selectedLeague.name}（{formatMoney(selectedLeague.cost)}）」へ派遣
-            </h2>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {wlCandidates.slice(0, 24).map(({ player: p, elig }) => {
-                const ovr = calcPlayerOverall(p);
-                const canSend =
-                  elig.eligible &&
-                  isSelectedLeagueUnlocked &&
-                  wlRemaining > 0 &&
-                  fin.funds >= selectedLeague.cost;
-                return (
-                  <div
-                    key={p.id}
-                    className={`flex items-center justify-between gap-2 rounded-xl border p-2.5 ${
-                      elig.eligible
-                        ? 'border-slate-800 bg-slate-900/90'
-                        : 'border-slate-800/60 bg-slate-950/50 opacity-60'
-                    }`}
-                  >
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex items-center gap-1.5">
-                        <PowerproRankLetter value={ovr} />
+                <PlayerMarketBrowser
+                  items={wlItems}
+                  rightColumnHeader="派遣"
+                  onOpenDetail={openPlayerModal}
+                  emptyMessage="対象選手なし"
+                  renderSelectedAction={(item) => {
+                    const p = item.player;
+                    const elig = checkWinterLeagueEligibility(p);
+                    const canSend =
+                      isWlStage &&
+                      elig.eligible &&
+                      isSelectedLeagueUnlocked &&
+                      wlRemaining > 0 &&
+                      fin.funds >= selectedLeague.cost;
+                    return (
+                      <div className="flex flex-wrap items-center justify-between gap-1.5 text-xs">
+                        <span className="text-[11px] text-slate-300">
+                          {!isSelectedLeagueUnlocked
+                            ? `🔒 ${selectedLeague.unlockHint}`
+                            : `${selectedLeague.name}（${formatMoney(selectedLeague.cost)}）`}
+                        </span>
                         <button
                           type="button"
-                          onClick={() => openPlayerModal(p.id)}
-                          className="min-w-0 text-left"
+                          disabled={!canSend}
+                          onClick={async () => {
+                            const res = await dispatchWinterLeague(p.id, selectedLeague.id);
+                            if (res.ok && res.summary) {
+                              setLastWlResult(res.summary);
+                              showToast(res.summary);
+                            } else if (res.reason) {
+                              showToast(res.reason);
+                            }
+                          }}
+                          className="h-7 rounded-lg bg-cyan-500 px-3 text-xs font-black text-slate-950 hover:bg-cyan-400 disabled:bg-slate-800 disabled:text-slate-500"
                         >
-                          <PlayerNamePlate
-                            player={p}
-                            label={getShortPlayerName(p.name, p.isForeign)}
-                            className="px-1.5 py-0.5 text-xs"
-                          />
+                          {!isWlStage
+                            ? elig.eligible
+                              ? '12月派遣可'
+                              : elig.reason
+                            : !elig.eligible
+                              ? elig.reason
+                              : !isSelectedLeagueUnlocked
+                                ? '未解放'
+                                : wlRemaining <= 0
+                                  ? '枠終了'
+                                  : '派遣する'}
                         </button>
-                        <span className="text-[10px] font-bold text-slate-400">
-                          {isOutfieldPosition(p.primaryPosition)
-                            ? '外'
-                            : POSITION_LABELS[p.primaryPosition]}
-                          ・{p.age}歳
-                        </span>
                       </div>
-                      <div className="flex flex-wrap items-center gap-1">
-                        <GrowthPhaseBadge player={p} showType compact />
-                        <span className="text-[10px] text-slate-400 tabular-nums">
-                          総{ovr}・疲{p.fatigue}%
-                        </span>
-                      </div>
-                    </div>
-
-                    <button
-                      type="button"
-                      disabled={
-                        !(
-                          game.phase === 'OFF_SEASON' &&
-                          game.offseason?.stage === 'WINTER_LEAGUE' &&
-                          canSend
-                        )
-                      }
-                      onClick={async () => {
-                        const res = await dispatchWinterLeague(p.id, selectedLeague.id);
-                        if (res.ok && res.summary) {
-                          setLastWlResult(res.summary);
-                          showToast(res.summary);
-                        } else if (res.reason) {
-                          showToast(res.reason);
-                        }
-                      }}
-                      className="shrink-0 rounded-lg bg-cyan-500 px-2.5 py-1.5 text-[11px] font-black text-slate-950 hover:bg-cyan-400 disabled:bg-slate-800 disabled:text-slate-500"
-                    >
-                      {!(game.phase === 'OFF_SEASON' && game.offseason?.stage === 'WINTER_LEAGUE')
-                        ? elig.eligible
-                          ? '12月派遣可'
-                          : elig.reason
-                        : !elig.eligible
-                          ? elig.reason
-                          : !isSelectedLeagueUnlocked
-                            ? '未解放'
-                            : wlRemaining <= 0
-                              ? '枠終了'
-                              : '派遣する'}
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-        </div>
-      )}
+                    );
+                  }}
+                />
+              </div>
+            );
+          })()}
       </div>
     </div>
   );

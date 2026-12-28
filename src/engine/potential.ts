@@ -11,7 +11,10 @@ import type {
   TrainingFocus,
 } from '../types/player';
 import { clamp, PRNG } from './prng';
-import { PITCH_LABELS } from './rank';
+import { calcPlayerOverall, PITCH_LABELS, toRank, type AbilityRank } from './rank';
+
+/** 潜在能力スキーマ世代（2 = 初期ランク別 最低最大18〜D基準9〜最高最大5、±2変動） */
+export const CURRENT_POTENTIALS_VERSION = 2;
 
 export interface AbilityTypeMeta {
   id: AbilityType;
@@ -29,7 +32,7 @@ export const ABILITY_TYPE_META: Record<AbilityType, AbilityTypeMeta> = {
     label: '速球派',
     shortLabel: '速球派',
     role: 'PITCHER',
-    summary: '球速が伸びやすく、奪三振・球速系の潜在能力が出やすい',
+    summary: '球速が伸びやすく、奪三振・球速系の潜在が出やすい',
     badgeClass: 'border-rose-400/60 bg-rose-500/20 text-rose-200',
   },
   CONTROL: {
@@ -37,7 +40,7 @@ export const ABILITY_TYPE_META: Record<AbilityType, AbilityTypeMeta> = {
     label: '技巧派',
     shortLabel: '技巧派',
     role: 'PITCHER',
-    summary: '制球・変化球が伸びやすく、制球・変化球系の潜在能力が出やすい',
+    summary: '制球・変化球が伸びやすく、制球・変化球系の潜在が出やすい',
     badgeClass: 'border-sky-400/60 bg-sky-500/20 text-sky-200',
   },
   ORTHODOX: {
@@ -45,7 +48,7 @@ export const ABILITY_TYPE_META: Record<AbilityType, AbilityTypeMeta> = {
     label: '本格派',
     shortLabel: '本格派',
     role: 'PITCHER',
-    summary: 'スタミナを中心にバランスよく伸び、先発向けの潜在能力が出やすい',
+    summary: 'スタミナを中心にバランスよく伸びる先発向きタイプ',
     badgeClass: 'border-amber-400/60 bg-amber-500/20 text-amber-200',
   },
   FINESSE: {
@@ -53,7 +56,7 @@ export const ABILITY_TYPE_META: Record<AbilityType, AbilityTypeMeta> = {
     label: '軟投派',
     shortLabel: '軟投派',
     role: 'PITCHER',
-    summary: '変化球と制球が特に伸びやすく、球速は伸びにくい技巧特化型',
+    summary: '変化球と制球が伸びやすく、球速は伸びにくい技巧型',
     badgeClass: 'border-cyan-400/60 bg-cyan-500/20 text-cyan-200',
   },
   BALANCE: {
@@ -69,7 +72,7 @@ export const ABILITY_TYPE_META: Record<AbilityType, AbilityTypeMeta> = {
     label: 'ミート型',
     shortLabel: 'ミート型',
     role: 'BATTER',
-    summary: 'ミートが伸びやすく、安打系の潜在能力が出やすい',
+    summary: 'ミートが伸びやすく、安打系の潜在が出やすい',
     badgeClass: 'border-sky-400/60 bg-sky-500/20 text-sky-200',
   },
   POWER: {
@@ -77,7 +80,7 @@ export const ABILITY_TYPE_META: Record<AbilityType, AbilityTypeMeta> = {
     label: 'パワー型',
     shortLabel: 'パワー型',
     role: 'BATTER',
-    summary: 'パワーが伸びやすく、本塁打・長打系の潜在能力が出やすい',
+    summary: 'パワーが伸びやすく、本塁打・長打系の潜在が出やすい',
     badgeClass: 'border-rose-400/60 bg-rose-500/20 text-rose-200',
   },
   SPEED: {
@@ -85,7 +88,7 @@ export const ABILITY_TYPE_META: Record<AbilityType, AbilityTypeMeta> = {
     label: 'スピード型',
     shortLabel: 'スピード',
     role: 'BATTER',
-    summary: '走力・守備が伸びやすく、盗塁・安打系の潜在能力が出やすい',
+    summary: '走力・守備が伸びやすく、盗塁・安打系の潜在が出やすい',
     badgeClass: 'border-amber-400/60 bg-amber-500/20 text-amber-200',
   },
   DEFENSE: {
@@ -93,7 +96,7 @@ export const ABILITY_TYPE_META: Record<AbilityType, AbilityTypeMeta> = {
     label: '守備型',
     shortLabel: '守備型',
     role: 'BATTER',
-    summary: '守備・捕球・サブポジが伸びやすく、守備系の潜在能力が出やすい',
+    summary: '守備・捕球・サブポジが伸びやすく、守備系の潜在が出やすい',
     badgeClass: 'border-teal-400/60 bg-teal-500/20 text-teal-200',
   },
   ATHLETE: {
@@ -101,7 +104,7 @@ export const ABILITY_TYPE_META: Record<AbilityType, AbilityTypeMeta> = {
     label: 'アスリート型',
     shortLabel: 'アスリート',
     role: 'BATTER',
-    summary: '走力・肩力・パワーの身体能力が伸びやすく、安打・身体系の潜在が出やすい',
+    summary: '走力・肩力・パワーが伸びやすく、安打・身体系の潜在が出やすい',
     badgeClass: 'border-violet-400/60 bg-violet-500/20 text-violet-200',
   },
 };
@@ -120,7 +123,34 @@ export const POTENTIAL_STAT_LABELS: Record<PotentialRewardStat, string> = {
   BREAKING: '変化球',
 };
 
-/** 選手の現在能力傾向から最適な能力タイプを判定（またはランダム割り当て） */
+/**
+ * 初期総合ランク別の潜在能力基準個数＆上限（±2のランダム増減あり）
+ * - 最高(S): 基準3 (±2 -> 1〜5、最大5個)
+ * - D: 基準9 (±2 -> 7〜11個)
+ * - 最低(G): 基準16 (±2 -> 14〜18、最大18個)
+ */
+export const POTENTIAL_COUNT_BY_RANK: Record<
+  AbilityRank,
+  { base: number; min: number; max: number }
+> = {
+  S: { base: 3, min: 1, max: 5 },
+  A: { base: 5, min: 3, max: 7 },
+  B: { base: 6, min: 4, max: 8 },
+  C: { base: 7, min: 5, max: 9 },
+  D: { base: 9, min: 7, max: 11 },
+  E: { base: 11, min: 9, max: 13 },
+  F: { base: 14, min: 12, max: 16 },
+  G: { base: 16, min: 14, max: 18 },
+};
+
+/** 初期総合ランクから潜在能力の目標個数を算出（同ランクでも±2の増減） */
+export function rollPotentialCountForRank(rank: AbilityRank, rng: PRNG): number {
+  const cfg = POTENTIAL_COUNT_BY_RANK[rank];
+  const jitter = rng.int(-2, 2);
+  return clamp(cfg.base + jitter, cfg.min, cfg.max);
+}
+
+/** 選手の現在能力傾向から最適な能力タイプを判定 */
 export function assignAbilityType(player: Player, rng: PRNG): AbilityType {
   if (player.primaryPosition === 'P' && player.pitcher) {
     const p = player.pitcher;
@@ -157,7 +187,6 @@ export function getAbilityTypeTrainingMultiplier(
   const type = player.abilityType;
   if (!type) return 1.0;
 
-  // 投手タイプ
   if (player.primaryPosition === 'P') {
     switch (type) {
       case 'FASTBALL':
@@ -187,7 +216,6 @@ export function getAbilityTypeTrainingMultiplier(
     }
   }
 
-  // 野手タイプ
   switch (type) {
     case 'BALANCE':
       return 1.05;
@@ -226,75 +254,71 @@ interface PotentialBlueprint {
   triggerType: PotentialTriggerType;
   targetValue: number;
   conditionLabel: string;
-  /** 現在年齢からの猶予（年齢制限計算用） */
   ageLimitOffset?: number;
-  /** プロ年数制限 */
-  maxProYears?: number;
+  /** この能力タイプと相性が良い（優先出現） */
+  preferredTypes?: AbilityType[];
 }
 
-const PITCHER_POTENTIALS_BY_TYPE: Record<PitcherAbilityType, PotentialBlueprint[]> = {
-  FASTBALL: [
-    { label: '剛腕の芽生え', rewardStat: 'VELOCITY', minAmount: 2, maxAmount: 4, triggerType: 'FIRST_WIN', targetValue: 1, conditionLabel: 'プロ初勝利', ageLimitOffset: 5 },
-    { label: '奪三振ショー', rewardStat: 'VELOCITY', minAmount: 2, maxAmount: 4, triggerType: 'SEASON_SO', targetValue: 80, conditionLabel: 'シーズン80奪三振', ageLimitOffset: 6 },
-    { label: '火の玉リリーフ', rewardStat: 'CONTROL', minAmount: 6, maxAmount: 10, triggerType: 'FIRST_SAVE_HOLD', targetValue: 1, conditionLabel: '初セーブorホールド', ageLimitOffset: 5 },
-    { label: '豪速球の完成', rewardStat: 'BREAKING', minAmount: 1, maxAmount: 2, triggerType: 'SEASON_GAMES_P', targetValue: 30, conditionLabel: 'シーズン30登板', ageLimitOffset: 6 },
-  ],
-  CONTROL: [
-    { label: '精密機械の序章', rewardStat: 'CONTROL', minAmount: 7, maxAmount: 12, triggerType: 'FIRST_WIN', targetValue: 1, conditionLabel: 'プロ初勝利', ageLimitOffset: 5 },
-    { label: '魔球の習得', rewardStat: 'BREAKING', minAmount: 1, maxAmount: 2, triggerType: 'SEASON_IP', targetValue: 70, conditionLabel: 'シーズン70投球回', ageLimitOffset: 6 },
-    { label: 'コーナーの支配者', rewardStat: 'CONTROL', minAmount: 6, maxAmount: 10, triggerType: 'SEASON_SO', targetValue: 65, conditionLabel: 'シーズン65奪三振', ageLimitOffset: 6 },
-    { label: 'セットアッパーの資質', rewardStat: 'BREAKING', minAmount: 1, maxAmount: 2, triggerType: 'FIRST_SAVE_HOLD', targetValue: 1, conditionLabel: '初セーブorホールド', ageLimitOffset: 5 },
-  ],
-  ORTHODOX: [
-    { label: 'エースの片鱗', rewardStat: 'STAMINA', minAmount: 7, maxAmount: 12, triggerType: 'FIRST_WIN', targetValue: 1, conditionLabel: 'プロ初勝利', ageLimitOffset: 5 },
-    { label: 'イニングイーター', rewardStat: 'STAMINA', minAmount: 6, maxAmount: 10, triggerType: 'SEASON_IP', targetValue: 100, conditionLabel: 'シーズン100投球回', ageLimitOffset: 6 },
-    { label: '勝ち運の本格派', rewardStat: 'VELOCITY', minAmount: 2, maxAmount: 3, triggerType: 'SEASON_WINS', targetValue: 7, conditionLabel: 'シーズン7勝', ageLimitOffset: 7 },
-    { label: '先発の柱', rewardStat: 'CONTROL', minAmount: 6, maxAmount: 10, triggerType: 'SEASON_SO', targetValue: 75, conditionLabel: 'シーズン75奪三振', ageLimitOffset: 6 },
-  ],
-  FINESSE: [
-    { label: '緩急の魔術師', rewardStat: 'BREAKING', minAmount: 1, maxAmount: 2, triggerType: 'FIRST_WIN', targetValue: 1, conditionLabel: 'プロ初勝利', ageLimitOffset: 6 },
-    { label: '変幻自在の投球', rewardStat: 'BREAKING', minAmount: 1, maxAmount: 2, triggerType: 'SEASON_GAMES_P', targetValue: 25, conditionLabel: 'シーズン25登板', ageLimitOffset: 6 },
-    { label: '打たせて取る極意', rewardStat: 'CONTROL', minAmount: 7, maxAmount: 12, triggerType: 'SEASON_IP', targetValue: 70, conditionLabel: 'シーズン70投球回', ageLimitOffset: 7 },
-    { label: 'ピンチに強い軟投派', rewardStat: 'CONTROL', minAmount: 6, maxAmount: 10, triggerType: 'FIRST_SAVE_HOLD', targetValue: 1, conditionLabel: '初セーブorホールド', ageLimitOffset: 5 },
-  ],
-};
+/** 投手用 潜在能力マスタープール（22種：最大18個選出に十分対応・1個あたり+1〜+3の適正幅） */
+const PITCHER_POTENTIAL_POOL: PotentialBlueprint[] = [
+  { label: '初勝利の記憶', rewardStat: 'VELOCITY', minAmount: 1, maxAmount: 1, triggerType: 'FIRST_WIN', targetValue: 1, conditionLabel: 'プロ初勝利', ageLimitOffset: 6, preferredTypes: ['FASTBALL', 'ORTHODOX'] },
+  { label: '初ホールド/S', rewardStat: 'CONTROL', minAmount: 1, maxAmount: 3, triggerType: 'FIRST_SAVE_HOLD', targetValue: 1, conditionLabel: '初S/H', ageLimitOffset: 6, preferredTypes: ['FASTBALL', 'CONTROL', 'FINESSE'] },
+  { label: '1軍マウンド経験', rewardStat: 'CONTROL', minAmount: 1, maxAmount: 2, triggerType: 'SEASON_GAMES_P', targetValue: 10, conditionLabel: '年10登板', ageLimitOffset: 5 },
+  { label: 'ブルペン定着', rewardStat: 'STAMINA', minAmount: 1, maxAmount: 3, triggerType: 'SEASON_GAMES_P', targetValue: 25, conditionLabel: '年25登板', ageLimitOffset: 6, preferredTypes: ['FINESSE', 'CONTROL'] },
+  { label: '鉄腕リリーフ', rewardStat: 'VELOCITY', minAmount: 1, maxAmount: 1, triggerType: 'SEASON_GAMES_P', targetValue: 42, conditionLabel: '年42登板', ageLimitOffset: 7, preferredTypes: ['FASTBALL'] },
+  { label: '制球の芽', rewardStat: 'CONTROL', minAmount: 1, maxAmount: 3, triggerType: 'SEASON_IP', targetValue: 30, conditionLabel: '年30投球回', ageLimitOffset: 5, preferredTypes: ['CONTROL', 'FINESSE'] },
+  { label: 'ローテの柱', rewardStat: 'STAMINA', minAmount: 2, maxAmount: 3, triggerType: 'SEASON_IP', targetValue: 70, conditionLabel: '年70投球回', ageLimitOffset: 6, preferredTypes: ['ORTHODOX'] },
+  { label: 'イニングイーター', rewardStat: 'STAMINA', minAmount: 2, maxAmount: 4, triggerType: 'SEASON_IP', targetValue: 115, conditionLabel: '年115投球回', ageLimitOffset: 7, preferredTypes: ['ORTHODOX'] },
+  { label: '完投型エース', rewardStat: 'CONTROL', minAmount: 2, maxAmount: 4, triggerType: 'SEASON_IP', targetValue: 150, conditionLabel: '年150投球回', ageLimitOffset: 8, preferredTypes: ['ORTHODOX', 'CONTROL'] },
+  { label: '空振りの感覚', rewardStat: 'BREAKING', minAmount: 1, maxAmount: 1, triggerType: 'SEASON_SO', targetValue: 35, conditionLabel: '年35奪三振', ageLimitOffset: 5, preferredTypes: ['FINESSE', 'CONTROL'] },
+  { label: '奪三振の武器', rewardStat: 'VELOCITY', minAmount: 1, maxAmount: 1, triggerType: 'SEASON_SO', targetValue: 75, conditionLabel: '年75奪三振', ageLimitOffset: 6, preferredTypes: ['FASTBALL'] },
+  { label: 'ドクターKへの道', rewardStat: 'VELOCITY', minAmount: 1, maxAmount: 2, triggerType: 'SEASON_SO', targetValue: 120, conditionLabel: '年120奪三振', ageLimitOffset: 8, preferredTypes: ['FASTBALL', 'ORTHODOX'] },
+  { label: '魔球の閃き', rewardStat: 'BREAKING', minAmount: 1, maxAmount: 1, triggerType: 'SEASON_SO', targetValue: 155, conditionLabel: '年155奪三振', ageLimitOffset: 9, preferredTypes: ['CONTROL', 'FINESSE'] },
+  { label: '白星の味', rewardStat: 'CONTROL', minAmount: 1, maxAmount: 3, triggerType: 'SEASON_WINS', targetValue: 3, conditionLabel: '年3勝', ageLimitOffset: 6 },
+  { label: '勝ち運の芽', rewardStat: 'STAMINA', minAmount: 2, maxAmount: 3, triggerType: 'SEASON_WINS', targetValue: 7, conditionLabel: '年7勝', ageLimitOffset: 7, preferredTypes: ['ORTHODOX'] },
+  { label: '2桁勝利の貫禄', rewardStat: 'VELOCITY', minAmount: 1, maxAmount: 2, triggerType: 'SEASON_WINS', targetValue: 10, conditionLabel: '年10勝', ageLimitOffset: 8, preferredTypes: ['ORTHODOX', 'FASTBALL'] },
+  { label: '勝利の方程式', rewardStat: 'BREAKING', minAmount: 1, maxAmount: 1, triggerType: 'SEASON_SAVE_HOLD', targetValue: 10, conditionLabel: '年10S/H', ageLimitOffset: 6, preferredTypes: ['FINESSE', 'CONTROL'] },
+  { label: '守護神の器', rewardStat: 'CONTROL', minAmount: 2, maxAmount: 4, triggerType: 'SEASON_SAVE_HOLD', targetValue: 22, conditionLabel: '年22S/H', ageLimitOffset: 8, preferredTypes: ['FASTBALL', 'CONTROL'] },
+  { label: '通算100K達成', rewardStat: 'BREAKING', minAmount: 1, maxAmount: 1, triggerType: 'CAREER_SO', targetValue: 100, conditionLabel: '通算100奪三振', ageLimitOffset: 7, preferredTypes: ['FASTBALL', 'FINESSE'] },
+  { label: '通算300K達成', rewardStat: 'VELOCITY', minAmount: 1, maxAmount: 1, triggerType: 'CAREER_SO', targetValue: 300, conditionLabel: '通算300奪三振', ageLimitOffset: 9 },
+  { label: '通算15勝達成', rewardStat: 'STAMINA', minAmount: 2, maxAmount: 3, triggerType: 'CAREER_WINS', targetValue: 15, conditionLabel: '通算15勝', ageLimitOffset: 8, preferredTypes: ['ORTHODOX'] },
+  { label: '通算40勝達成', rewardStat: 'CONTROL', minAmount: 2, maxAmount: 4, triggerType: 'CAREER_WINS', targetValue: 40, conditionLabel: '通算40勝', ageLimitOffset: 10 },
+];
 
-const BATTER_POTENTIALS_BY_TYPE: Record<BatterAbilityType, PotentialBlueprint[]> = {
-  BALANCE: [
-    { label: 'プロ初安打の自信', rewardStat: 'CONTACT', minAmount: 6, maxAmount: 10, triggerType: 'FIRST_HIT', targetValue: 1, conditionLabel: 'プロ初安打', ageLimitOffset: 5 },
-    { label: 'レギュラー定着', rewardStat: 'POWER', minAmount: 6, maxAmount: 10, triggerType: 'SEASON_PA', targetValue: 200, conditionLabel: 'シーズン200打席', ageLimitOffset: 6 },
-    { label: 'マルチヒットの才', rewardStat: 'FIELDING', minAmount: 6, maxAmount: 10, triggerType: 'SEASON_HITS', targetValue: 70, conditionLabel: 'シーズン70安打', ageLimitOffset: 6 },
-  ],
-  CONTACT: [
-    { label: 'ヒットメーカーの芽', rewardStat: 'CONTACT', minAmount: 7, maxAmount: 12, triggerType: 'FIRST_HIT', targetValue: 1, conditionLabel: 'プロ初安打', ageLimitOffset: 5 },
-    { label: '安打製造機への道', rewardStat: 'CONTACT', minAmount: 7, maxAmount: 12, triggerType: 'SEASON_HITS', targetValue: 90, conditionLabel: 'シーズン90安打', ageLimitOffset: 6 },
-    { label: 'バットコントロール', rewardStat: 'SPEED', minAmount: 5, maxAmount: 9, triggerType: 'SEASON_PA', targetValue: 220, conditionLabel: 'シーズン220打席', ageLimitOffset: 6 },
-  ],
-  POWER: [
-    { label: '大砲の第一歩', rewardStat: 'POWER', minAmount: 7, maxAmount: 12, triggerType: 'FIRST_HR', targetValue: 1, conditionLabel: 'プロ初本塁打', ageLimitOffset: 5 },
-    { label: 'スラッガー覚醒', rewardStat: 'POWER', minAmount: 7, maxAmount: 12, triggerType: 'SEASON_HR', targetValue: 12, conditionLabel: 'シーズン12本塁打', ageLimitOffset: 7 },
-    { label: 'アーチストの軌道', rewardStat: 'TRAJECTORY', minAmount: 1, maxAmount: 1, triggerType: 'SEASON_HR', targetValue: 18, conditionLabel: 'シーズン18本塁打', ageLimitOffset: 7 },
-  ],
-  SPEED: [
-    { label: '韋駄天の閃き', rewardStat: 'SPEED', minAmount: 7, maxAmount: 12, triggerType: 'FIRST_HIT', targetValue: 1, conditionLabel: 'プロ初安打', ageLimitOffset: 5 },
-    { label: '盗塁王の素質', rewardStat: 'SPEED', minAmount: 7, maxAmount: 11, triggerType: 'SEASON_SB', targetValue: 12, conditionLabel: 'シーズン12盗塁', ageLimitOffset: 6 },
-    { label: 'スピードスター', rewardStat: 'CONTACT', minAmount: 6, maxAmount: 10, triggerType: 'SEASON_HITS', targetValue: 75, conditionLabel: 'シーズン75安打', ageLimitOffset: 6 },
-  ],
-  DEFENSE: [
-    { label: '守備職人の誇り', rewardStat: 'FIELDING', minAmount: 7, maxAmount: 12, triggerType: 'SEASON_PA', targetValue: 150, conditionLabel: 'シーズン150打席', ageLimitOffset: 6 },
-    { label: '鉄壁のグラブ捌き', rewardStat: 'CATCHING', minAmount: 7, maxAmount: 12, triggerType: 'FIRST_HIT', targetValue: 1, conditionLabel: 'プロ初安打', ageLimitOffset: 5 },
-    { label: '強肩の覚醒', rewardStat: 'ARM', minAmount: 7, maxAmount: 11, triggerType: 'SEASON_HITS', targetValue: 60, conditionLabel: 'シーズン60安打', ageLimitOffset: 6 },
-  ],
-  // パワプロ2026アップデート準拠：アスリート型にも安打系潜在が付く！
-  ATHLETE: [
-    { label: '身体能力の開花', rewardStat: 'CONTACT', minAmount: 6, maxAmount: 10, triggerType: 'FIRST_HIT', targetValue: 1, conditionLabel: 'プロ初安打', ageLimitOffset: 5 },
-    { label: '5ツールへの道', rewardStat: 'POWER', minAmount: 7, maxAmount: 11, triggerType: 'SEASON_HITS', targetValue: 75, conditionLabel: 'シーズン75安打', ageLimitOffset: 6 },
-    { label: '規格外のバネ', rewardStat: 'SPEED', minAmount: 6, maxAmount: 10, triggerType: 'SEASON_SB', targetValue: 10, conditionLabel: 'シーズン10盗塁', ageLimitOffset: 6 },
-    { label: '強肩強打のアスリート', rewardStat: 'ARM', minAmount: 6, maxAmount: 10, triggerType: 'FIRST_HR', targetValue: 1, conditionLabel: 'プロ初本塁打', ageLimitOffset: 6 },
-  ],
-};
+/** 野手用 潜在能力マスタープール（24種：最大18個選出に十分対応・1個あたり+1〜+3の適正幅） */
+const BATTER_POTENTIAL_POOL: PotentialBlueprint[] = [
+  { label: 'プロ初安打の自信', rewardStat: 'CONTACT', minAmount: 1, maxAmount: 2, triggerType: 'FIRST_HIT', targetValue: 1, conditionLabel: 'プロ初安打', ageLimitOffset: 5, preferredTypes: ['CONTACT', 'BALANCE', 'ATHLETE', 'SPEED'] },
+  { label: '初アーチの感触', rewardStat: 'POWER', minAmount: 1, maxAmount: 2, triggerType: 'FIRST_HR', targetValue: 1, conditionLabel: 'プロ初本塁打', ageLimitOffset: 6, preferredTypes: ['POWER', 'ATHLETE'] },
+  { label: '1軍デビュー定着', rewardStat: 'FIELDING', minAmount: 1, maxAmount: 2, triggerType: 'SEASON_GAMES_B', targetValue: 30, conditionLabel: '年30試合出場', ageLimitOffset: 5, preferredTypes: ['DEFENSE', 'BALANCE'] },
+  { label: '準レギュラーの風格', rewardStat: 'CATCHING', minAmount: 1, maxAmount: 2, triggerType: 'SEASON_GAMES_B', targetValue: 75, conditionLabel: '年75試合出場', ageLimitOffset: 6, preferredTypes: ['DEFENSE'] },
+  { label: '不動のレギュラー', rewardStat: 'ARM', minAmount: 1, maxAmount: 3, triggerType: 'SEASON_GAMES_B', targetValue: 115, conditionLabel: '年115試合出場', ageLimitOffset: 8, preferredTypes: ['DEFENSE', 'ATHLETE'] },
+  { label: '打席での余裕', rewardStat: 'CONTACT', minAmount: 1, maxAmount: 2, triggerType: 'SEASON_PA', targetValue: 100, conditionLabel: '年100打席', ageLimitOffset: 5, preferredTypes: ['CONTACT', 'BALANCE'] },
+  { label: '中軸への足掛かり', rewardStat: 'POWER', minAmount: 1, maxAmount: 2, triggerType: 'SEASON_PA', targetValue: 220, conditionLabel: '年220打席', ageLimitOffset: 6, preferredTypes: ['POWER', 'BALANCE'] },
+  { label: '規定打席への挑戦', rewardStat: 'FIELDING', minAmount: 1, maxAmount: 3, triggerType: 'SEASON_PA', targetValue: 350, conditionLabel: '年350打席', ageLimitOffset: 7, preferredTypes: ['DEFENSE', 'BALANCE'] },
+  { label: '主力打者の貫禄', rewardStat: 'CATCHING', minAmount: 1, maxAmount: 3, triggerType: 'SEASON_PA', targetValue: 460, conditionLabel: '年460打席', ageLimitOffset: 8 },
+  { label: 'ヒット量産の芽', rewardStat: 'CONTACT', minAmount: 1, maxAmount: 2, triggerType: 'SEASON_HITS', targetValue: 35, conditionLabel: '年35安打', ageLimitOffset: 5, preferredTypes: ['CONTACT', 'ATHLETE', 'SPEED'] },
+  { label: '巧打の開花', rewardStat: 'CONTACT', minAmount: 1, maxAmount: 3, triggerType: 'SEASON_HITS', targetValue: 75, conditionLabel: '年75安打', ageLimitOffset: 6, preferredTypes: ['CONTACT', 'ATHLETE'] },
+  { label: '100安打打者', rewardStat: 'SPEED', minAmount: 1, maxAmount: 3, triggerType: 'SEASON_HITS', targetValue: 105, conditionLabel: '年105安打', ageLimitOffset: 7, preferredTypes: ['CONTACT', 'SPEED', 'ATHLETE'] },
+  { label: '安打製造機への道', rewardStat: 'CONTACT', minAmount: 2, maxAmount: 3, triggerType: 'SEASON_HITS', targetValue: 140, conditionLabel: '年140安打', ageLimitOffset: 9, preferredTypes: ['CONTACT'] },
+  { label: '長打力の芽生え', rewardStat: 'POWER', minAmount: 1, maxAmount: 2, triggerType: 'SEASON_HR', targetValue: 5, conditionLabel: '年5本塁打', ageLimitOffset: 6, preferredTypes: ['POWER', 'ATHLETE'] },
+  { label: '2桁アーチ達成', rewardStat: 'POWER', minAmount: 1, maxAmount: 3, triggerType: 'SEASON_HR', targetValue: 10, conditionLabel: '年10本塁打', ageLimitOffset: 7, preferredTypes: ['POWER'] },
+  { label: 'スラッガーの軌道', rewardStat: 'TRAJECTORY', minAmount: 1, maxAmount: 1, triggerType: 'SEASON_HR', targetValue: 18, conditionLabel: '年18本塁打', ageLimitOffset: 8, preferredTypes: ['POWER'] },
+  { label: '和製大砲の覚醒', rewardStat: 'POWER', minAmount: 2, maxAmount: 4, triggerType: 'SEASON_HR', targetValue: 26, conditionLabel: '年26本塁打', ageLimitOffset: 9, preferredTypes: ['POWER'] },
+  { label: 'チャンスの鬼', rewardStat: 'CONTACT', minAmount: 1, maxAmount: 2, triggerType: 'SEASON_RBI', targetValue: 30, conditionLabel: '年30打点', ageLimitOffset: 6, preferredTypes: ['BALANCE', 'POWER'] },
+  { label: 'ポイントゲッター', rewardStat: 'POWER', minAmount: 2, maxAmount: 3, triggerType: 'SEASON_RBI', targetValue: 65, conditionLabel: '年65打点', ageLimitOffset: 8, preferredTypes: ['POWER', 'BALANCE'] },
+  { label: '韋駄天の閃き', rewardStat: 'SPEED', minAmount: 1, maxAmount: 3, triggerType: 'SEASON_SB', targetValue: 5, conditionLabel: '年5盗塁', ageLimitOffset: 5, preferredTypes: ['SPEED', 'ATHLETE'] },
+  { label: '盗塁王の素質', rewardStat: 'SPEED', minAmount: 2, maxAmount: 3, triggerType: 'SEASON_SB', targetValue: 14, conditionLabel: '年14盗塁', ageLimitOffset: 7, preferredTypes: ['SPEED', 'ATHLETE'] },
+  { label: '強肩強打のバネ', rewardStat: 'ARM', minAmount: 1, maxAmount: 3, triggerType: 'CAREER_HITS', targetValue: 100, conditionLabel: '通算100安打', ageLimitOffset: 7, preferredTypes: ['ATHLETE', 'DEFENSE'] },
+  { label: '鉄壁グラブの誇り', rewardStat: 'FIELDING', minAmount: 2, maxAmount: 3, triggerType: 'CAREER_HITS', targetValue: 300, conditionLabel: '通算300安打', ageLimitOffset: 9, preferredTypes: ['DEFENSE', 'CONTACT'] },
+  { label: '通算30本塁打', rewardStat: 'POWER', minAmount: 2, maxAmount: 3, triggerType: 'CAREER_HR', targetValue: 30, conditionLabel: '通算30本塁打', ageLimitOffset: 9, preferredTypes: ['POWER', 'ATHLETE'] },
+];
 
-/** 選手の能力タイプ・年齢・潜在値に応じて潜在能力アイテムを生成する */
+/**
+ * 選手の初期総合ランク・能力タイプに応じて潜在能力アイテムを生成する
+ * - 初期ランクD：基準9個（±2）
+ * - 初期ランク最低(G)：最大18個（14〜18個）
+ * - 初期ランク最高(S)：最大5個（1〜5個）
+ */
 export function generateInitialPotentials(
   player: Player,
   rng: PRNG,
@@ -304,36 +328,15 @@ export function generateInitialPotentials(
   const type = player.abilityType ?? assignAbilityType(player, rng);
   player.abilityType = type;
 
-  // 31歳以上のベテランは新規潜在なし（若手〜中堅中心）
-  if (!isRookie && player.age >= 31) return [];
-
-  const desiredCount =
-    options?.forceCount ??
-    (isRookie
-      ? player.potential >= 80
-        ? 3
-        : rng.chance(0.65)
-          ? 2
-          : 1
-      : player.age <= 24
-        ? rng.chance(0.6)
-          ? 2
-          : 1
-        : player.age <= 27
-          ? rng.chance(0.45)
-            ? 1
-            : 0
-          : 0);
-
+  const initOvr = calcPlayerOverall(player);
+  const rank = toRank(initOvr);
+  const desiredCount = options?.forceCount ?? rollPotentialCountForRank(rank, rng);
   if (desiredCount <= 0) return [];
 
-  const blueprints =
-    player.primaryPosition === 'P'
-      ? PITCHER_POTENTIALS_BY_TYPE[(type as PitcherAbilityType) in PITCHER_POTENTIALS_BY_TYPE ? (type as PitcherAbilityType) : 'ORTHODOX']
-      : BATTER_POTENTIALS_BY_TYPE[(type as BatterAbilityType) in BATTER_POTENTIALS_BY_TYPE ? (type as BatterAbilityType) : 'BALANCE'];
+  const pool = player.primaryPosition === 'P' ? PITCHER_POTENTIAL_POOL : BATTER_POTENTIAL_POOL;
 
-  // 既にプロ通算成績がある選手は「初安打・初勝利」系を除外
-  const filtered = blueprints.filter((bp) => {
+  // 既にプロ通算成績がある選手は「初〇〇」系を除外（ただし個数が足りなければ通算系で補う）
+  const available = pool.filter((bp) => {
     if (bp.triggerType === 'FIRST_HIT' && player.careerStats.batting.hits > 0) return false;
     if (bp.triggerType === 'FIRST_HR' && player.careerStats.batting.hr > 0) return false;
     if (bp.triggerType === 'FIRST_WIN' && player.careerStats.pitching.wins > 0) return false;
@@ -346,25 +349,37 @@ export function generateInitialPotentials(
     return true;
   });
 
-  const picked = rng.shuffle(filtered).slice(0, Math.min(desiredCount, filtered.length));
+  // 能力タイプと相性の良い潜在を優先して上位へ並べ、残りはシャッフル
+  const preferred = rng.shuffle(
+    available.filter((bp) => bp.preferredTypes?.includes(type)),
+  );
+  const others = rng.shuffle(
+    available.filter((bp) => !bp.preferredTypes?.includes(type)),
+  );
+  const ordered = [...preferred, ...others];
+  const picked = ordered.slice(0, Math.min(desiredCount, ordered.length));
+
   const hiddenBonusPool: PotentialRewardStat[] =
     player.primaryPosition === 'P'
       ? ['VELOCITY', 'CONTROL', 'STAMINA', 'BREAKING']
-      : ['CONTACT', 'POWER', 'SPEED', 'FIELDING', 'ARM'];
+      : ['CONTACT', 'POWER', 'SPEED', 'FIELDING', 'ARM', 'CATCHING'];
 
   return picked.map((bp, idx) => {
     const rewardAmount = rng.int(bp.minAmount, bp.maxAmount);
-    const maxAge = bp.ageLimitOffset ? clamp(player.age + bp.ageLimitOffset, 23, 30) : undefined;
-    const maxProYears = isRookie ? clamp(rng.int(4, 7), 4, 8) : undefined;
-    // パワプロ2026準拠：「隠れ潜在（重ねアイテム）」を約25%で付与
-    const hasHiddenChain = rng.chance(player.potential >= 80 ? 0.35 : 0.22);
+    const maxAge = bp.ageLimitOffset
+      ? clamp(player.age + bp.ageLimitOffset, Math.max(24, player.age + 2), 36)
+      : undefined;
+    const maxProYears =
+      isRookie && idx < 4 ? clamp(rng.int(4, 8), 4, 9) : undefined;
+    // パワプロ2026準拠：「隠れ潜在（重ねアイテム）」を約18%で付与
+    const hasHiddenChain = rng.chance(player.potential >= 80 ? 0.24 : 0.16);
     const hiddenBonusStat = hasHiddenChain ? rng.pick(hiddenBonusPool) : undefined;
     const hiddenBonusAmount = hasHiddenChain
       ? hiddenBonusStat === 'BREAKING'
         ? 1
         : hiddenBonusStat === 'VELOCITY'
-          ? rng.int(1, 2)
-          : rng.int(4, 7)
+          ? 1
+          : rng.int(1, 2)
       : undefined;
 
     return {
@@ -385,7 +400,7 @@ export function generateInitialPotentials(
   });
 }
 
-/** 既存選手に能力タイプと潜在能力がない場合に決定的に補完する（既存セーブ互換） */
+/** 既存選手に能力タイプと新世代(v2)潜在能力がない場合に決定的に補完する（既存セーブ互換） */
 export function ensurePlayerTypeAndPotentials(player: Player, seedOffset = 2026): boolean {
   let changed = false;
   let hash = seedOffset;
@@ -398,8 +413,16 @@ export function ensurePlayerTypeAndPotentials(player: Player, seedOffset = 2026)
     player.abilityType = assignAbilityType(player, rng);
     changed = true;
   }
-  if (!Array.isArray(player.potentials)) {
-    player.potentials = generateInitialPotentials(player, rng);
+  if (!Array.isArray(player.potentials) || player.potentialsVersion !== CURRENT_POTENTIALS_VERSION) {
+    const existingUnlocked = (player.potentials ?? []).filter((pt) => pt.status === 'UNLOCKED');
+    const fresh = generateInitialPotentials(player, rng);
+    const usedLabels = new Set(existingUnlocked.map((pt) => pt.label));
+    const merged = [
+      ...existingUnlocked,
+      ...fresh.filter((pt) => !usedLabels.has(pt.label)),
+    ].slice(0, Math.max(fresh.length, existingUnlocked.length));
+    player.potentials = merged;
+    player.potentialsVersion = CURRENT_POTENTIALS_VERSION;
     changed = true;
   }
   return changed;
@@ -412,7 +435,10 @@ export function getScaledPotentialTarget(item: PotentialItem, gamesPerSeason: 60
     item.triggerType === 'FIRST_HR' ||
     item.triggerType === 'FIRST_WIN' ||
     item.triggerType === 'FIRST_SAVE_HOLD' ||
-    item.triggerType === 'CAREER_HITS'
+    item.triggerType === 'CAREER_HITS' ||
+    item.triggerType === 'CAREER_HR' ||
+    item.triggerType === 'CAREER_SO' ||
+    item.triggerType === 'CAREER_WINS'
   ) {
     return item.targetValue;
   }
@@ -446,14 +472,23 @@ export function getPotentialProgress(
     case 'SEASON_HR':
       current = sb.hr;
       break;
+    case 'SEASON_RBI':
+      current = sb.rbi;
+      break;
     case 'SEASON_SB':
       current = sb.sb;
       break;
     case 'SEASON_PA':
       current = sb.pa;
       break;
+    case 'SEASON_GAMES_B':
+      current = sb.games;
+      break;
     case 'CAREER_HITS':
       current = cb.hits;
+      break;
+    case 'CAREER_HR':
+      current = cb.hr;
       break;
     case 'FIRST_WIN':
       current = Math.min(1, cp.wins + sp.wins);
@@ -470,8 +505,17 @@ export function getPotentialProgress(
     case 'SEASON_WINS':
       current = sp.wins;
       break;
+    case 'SEASON_SAVE_HOLD':
+      current = sp.saves + sp.holds;
+      break;
     case 'SEASON_GAMES_P':
       current = sp.games;
+      break;
+    case 'CAREER_SO':
+      current = cp.so;
+      break;
+    case 'CAREER_WINS':
+      current = cp.wins;
       break;
   }
 
@@ -553,10 +597,7 @@ function applyPotentialReward(
   }
 }
 
-/**
- * 試合後に該当選手の潜在能力達成をチェックし、条件クリアで即時開花させる。
- * 隠れ潜在（重ねアイテム）持ちは追加能力UPが同時発動！
- */
+/** 試合後に該当選手の潜在能力達成をチェックし、条件クリアで即時開花させる */
 export function evaluatePlayerPotentialsAfterGame(
   state: GameState,
   box: GameBoxScore,
@@ -578,7 +619,6 @@ export function evaluatePlayerPotentialsAfterGame(
 
     for (const item of player.potentials) {
       if (item.status !== 'LOCKED') continue;
-      // 期限切れチェック
       if (
         (item.maxAge !== undefined && player.age > item.maxAge) ||
         (item.maxProYears !== undefined && player.proYears > item.maxProYears)
@@ -612,7 +652,7 @@ export function evaluatePlayerPotentialsAfterGame(
           dateLabel: box.dateLabel,
           category: 'RECORD',
           title: `【潜在開花！】${player.name}の「${item.label}」が開花！`,
-          detail: `達成条件「${item.conditionLabel}」クリアにより ${item.unlockedSummary}！`,
+          detail: `${item.conditionLabel}達成：${item.unlockedSummary}`,
         });
       }
     }

@@ -2,6 +2,7 @@ import type { ReactNode } from 'react';
 import { NavLink, useLocation, useNavigate } from 'react-router-dom';
 import {
   Archive,
+  ArrowLeftRight,
   Calendar,
   Coins,
   LogOut,
@@ -20,9 +21,10 @@ import { PlayerDetailModal } from '../player/PlayerDetailModal';
 const NAV_ITEMS = [
   { to: '/home', label: 'ホーム', icon: Calendar },
   { to: '/roster', label: '編成', icon: Users },
-  { to: '/standings', label: '順位・成績', icon: Trophy },
-  { to: '/finance', label: '球団経営', icon: Coins },
-  { to: '/archive', label: '記録・設定', icon: Archive },
+  { to: '/standings', label: '順位', icon: Trophy },
+  { to: '/offseason', label: '補強', icon: ArrowLeftRight },
+  { to: '/finance', label: '経営', icon: Coins },
+  { to: '/archive', label: '記録', icon: Archive },
 ];
 
 /**
@@ -204,18 +206,18 @@ export function AppShell({ children }: { children: ReactNode }) {
 
         {/* Mobile 下部タブバー（ビューポート固定画面時は flex 最下部として配置し二重スクロールを防止） */}
         {isViewportLocked && (
-          <nav className="z-40 grid shrink-0 grid-cols-5 border-t border-slate-800 bg-slate-950/95 backdrop-blur pb-safe sm:hidden">
+          <nav className="z-40 grid shrink-0 grid-cols-6 border-t border-slate-800 bg-slate-950/95 backdrop-blur pb-safe sm:hidden">
             {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
               <NavLink
                 key={to}
                 to={to}
                 className={({ isActive }) =>
-                  `flex min-h-[52px] flex-col items-center justify-center gap-0.5 pt-1 text-[10px] font-bold transition ${
+                  `flex min-h-[50px] flex-col items-center justify-center gap-0.5 pt-1 text-[10px] font-bold transition ${
                     isActive ? 'text-emerald-400' : 'text-slate-400'
                   }`
                 }
               >
-                <Icon className="h-5 w-5" />
+                <Icon className="h-4 w-4" />
                 <span className="truncate">{label}</span>
               </NavLink>
             ))}
@@ -225,18 +227,18 @@ export function AppShell({ children }: { children: ReactNode }) {
 
       {/* Mobile 下部固定タブバー (<640px・通常ページ用) */}
       {!isViewportLocked && (
-        <nav className="fixed bottom-0 left-0 right-0 z-40 grid grid-cols-5 border-t border-slate-800 bg-slate-950/95 backdrop-blur pb-safe sm:hidden">
+        <nav className="fixed bottom-0 left-0 right-0 z-40 grid grid-cols-6 border-t border-slate-800 bg-slate-950/95 backdrop-blur pb-safe sm:hidden">
           {NAV_ITEMS.map(({ to, label, icon: Icon }) => (
             <NavLink
               key={to}
               to={to}
               className={({ isActive }) =>
-                `flex min-h-[54px] flex-col items-center justify-center gap-0.5 pt-1.5 text-[10px] font-bold transition ${
+                `flex min-h-[52px] flex-col items-center justify-center gap-0.5 pt-1 text-[10px] font-bold transition ${
                   isActive ? 'text-emerald-400' : 'text-slate-400'
                 }`
               }
             >
-              <Icon className="h-5 w-5" />
+              <Icon className="h-4 w-4" />
               <span className="truncate">{label}</span>
             </NavLink>
           ))}

@@ -24,7 +24,12 @@ import {
 } from '../types/team';
 import { autoManageTeamRoster } from './aiManager';
 import { generateInitialCoaches } from './growth';
-import { assignAbilityType, generateInitialPotentials } from './potential';
+import { ensureOffseasonState } from './offseason';
+import {
+  assignAbilityType,
+  CURRENT_POTENTIALS_VERSION,
+  generateInitialPotentials,
+} from './potential';
 import { clamp, PRNG } from './prng';
 import { calcPlayerOverall } from './rank';
 import { generateRegularSeasonSchedule } from './schedule';
@@ -399,6 +404,7 @@ function generateTeamPlayers(
     player.specialAbilities = assignInitialSpecialAbilities(rng, player, spec.tier === 'STAR');
     player.abilityType = assignAbilityType(player, rng);
     player.potentials = generateInitialPotentials(player, rng);
+    player.potentialsVersion = CURRENT_POTENTIALS_VERSION;
     player.initialAbilities = {
       recordedYear: 2026,
       batter: { ...player.batter },
@@ -460,6 +466,7 @@ function generateTeamPlayers(
     player.specialAbilities = assignInitialSpecialAbilities(rng, player, spec.tier === 'STAR');
     player.abilityType = assignAbilityType(player, rng);
     player.potentials = generateInitialPotentials(player, rng);
+    player.potentialsVersion = CURRENT_POTENTIALS_VERSION;
     player.initialAbilities = {
       recordedYear: 2026,
       batter: { ...player.batter },
@@ -562,7 +569,7 @@ export function createNewGameState(
   const schedule = generateRegularSeasonSchedule(year, config.gamesPerSeason, rng);
   const maxDateIndex = schedule.reduce((max, g) => Math.max(max, g.dateIndex), 0);
 
-  return {
+  const state: GameState = {
     saveId,
     schemaVersion: 1,
     seed: rng.getSeed(),
@@ -587,5 +594,10 @@ export function createNewGameState(
       },
     ],
     history: [],
+    hallOfFame: [],
   };
+
+  // 開幕初日からシーズン中トレード・新外国人獲得が使えるよう補強市場を確定初期化
+  ensureOffseasonState(state);
+  return state;
 }

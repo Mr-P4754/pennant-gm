@@ -108,11 +108,12 @@ describe('Phase 3: オフシーズン補強（ドラフト・契約更改・FA�
     expect(faRes.ok).toBe(true);
     expect(fa0.signedByTeamId).not.toBeNull();
 
-    // 5. 翌シーズン開幕へ移行してもユーザーの更改年俸が維持され offseason がリセットされる
+    // 5. 翌シーズン開幕へ移行してもユーザーの更改年俸が維持され、翌年のシーズン中補強市場が初期化される
     const nextState = startNextSeason(state);
     expect(nextState.year).toBe(2027);
     expect(nextState.phase).toBe('REGULAR_SEASON');
-    expect(nextState.offseason).toBeUndefined();
+    expect(nextState.offseason?.year).toBe(2027);
+    expect(nextState.offseason?.foreignCandidates.length).toBe(10);
     expect(nextState.players[p0.id].salary).toBe(req0);
   });
 

@@ -174,7 +174,7 @@ export function ArchivePage() {
     .slice(0, 12);
 
   const userVeterans = getTeamPlayers(userTeam.id, game.players)
-    .filter((p) => p.age >= 32)
+    .filter((p) => p.age >= 30)
     .sort((a, b) => b.age - a.age || calcPlayerOverall(b) - calcPlayerOverall(a));
 
   const handleExport = () => {
@@ -788,7 +788,7 @@ export function ArchivePage() {
               </p>
             </div>
             {userVeterans.length === 0 ? (
-              <p className="text-xs text-slate-500">現在32歳以上の自球団選手はいません。</p>
+              <p className="text-xs text-slate-500">現在30歳以上の自球団選手はいません。</p>
             ) : (
               <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
                 {userVeterans.map((p) => {
@@ -823,7 +823,7 @@ export function ArchivePage() {
                           }
                           className="h-7 rounded border border-slate-700 bg-slate-900 px-1.5 text-[10px] font-bold text-slate-200"
                         >
-                          {(['PITCHING', 'BATTING', 'FIELDING', 'FARM'] as const).map((r) => (
+                          {(['MANAGER', 'PITCHING', 'BATTING', 'FIELDING', 'FARM'] as const).map((r) => (
                             <option key={r} value={r}>
                               {COACH_ROLE_LABELS[r]}
                             </option>
