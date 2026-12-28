@@ -59,6 +59,61 @@ export interface SeasonHistory {
   userTeamEndFunds: number;
 }
 
+/** ドラフト候補生 */
+export interface DraftProspect {
+  id: string;
+  origin: 'HIGH_SCHOOL' | 'UNIVERSITY' | 'INDUSTRIAL';
+  nickname: string;
+  scoutGrade: 'S' | 'A' | 'B' | 'C';
+  player: Player;
+  draftedByTeamId: string | null;
+  draftRound: number | null;
+}
+
+/** 契約更改の個別ステータス */
+export interface ContractOfferState {
+  playerId: string;
+  currentSalary: number;
+  demandedSalary: number;
+  resolved: boolean;
+  decision?: 'RENEWED' | 'RELEASED' | 'RETIRED';
+  agreedSalary?: number;
+}
+
+/** FA市場の宣言選手 */
+export interface FaMarketPlayer {
+  playerId: string;
+  fromTeamId: string;
+  rank: 'A' | 'B' | 'C';
+  demandedSalary: number;
+  compensationFee: number;
+  signedByTeamId: string | null;
+}
+
+/** 助っ人外国人候補 */
+export interface ForeignCandidate {
+  id: string;
+  signingFee: number;
+  scoutReport: string;
+  player: Player;
+  signed: boolean;
+}
+
+/** オフシーズン・補強システムの状態（既存セーブはアクセス時に自動補完） */
+export interface OffseasonState {
+  year: number;
+  draftProspects: DraftProspect[];
+  /** 現在のドラフト巡目（1〜5、完了時は0） */
+  draftRound: number;
+  draftCompleted: boolean;
+  draftLog: string[];
+  contracts: Record<string, ContractOfferState>;
+  contractsCompleted: boolean;
+  faMarket: FaMarketPlayer[];
+  freeAgentPoolIds: string[];
+  foreignCandidates: ForeignCandidate[];
+}
+
 /** ゲーム全体のルート状態 */
 export interface GameState {
   saveId: string;
@@ -77,6 +132,8 @@ export interface GameState {
   postseason: PostseasonSeries[];
   news: NewsItem[];
   history: SeasonHistory[];
+  /** オフシーズン補強（およびシーズン中トレード・助っ人候補）データ */
+  offseason?: OffseasonState;
 }
 
 /** セーブスロット一覧表示用メタ情報 */

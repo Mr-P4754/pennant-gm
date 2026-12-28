@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
+import { Link } from 'react-router-dom';
 import {
+  ArrowLeftRight,
   ArrowUpCircle,
   Building2,
   Coins,
@@ -134,30 +136,39 @@ export function FinancePage() {
           </p>
         </div>
 
-        {/* 3タブ切替 */}
-        <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-900 p-1">
-          {[
-            { id: 'OVERVIEW' as const, label: '経営・設備', icon: Building2 },
-            { id: 'COACHES' as const, label: 'コーチ陣', icon: UserCog },
-            { id: 'WINTER_LEAGUE' as const, label: `ウィンターL (${wlRemaining})`, icon: Plane },
-          ].map((t) => {
-            const Icon = t.icon;
-            return (
-              <button
-                key={t.id}
-                type="button"
-                onClick={() => setTab(t.id)}
-                className={`inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-black transition ${
-                  tab === t.id
-                    ? 'bg-emerald-500 text-slate-950'
-                    : 'text-slate-300 hover:bg-slate-800 hover:text-white'
-                }`}
-              >
-                <Icon className="h-3.5 w-3.5" />
-                {t.label}
-              </button>
-            );
-          })}
+        {/* 3タブ切替 ＋ 補強センターリンク */}
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-900 p-1">
+            {[
+              { id: 'OVERVIEW' as const, label: '経営・設備', icon: Building2 },
+              { id: 'COACHES' as const, label: 'コーチ陣', icon: UserCog },
+              { id: 'WINTER_LEAGUE' as const, label: `ウィンターL (${wlRemaining})`, icon: Plane },
+            ].map((t) => {
+              const Icon = t.icon;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  onClick={() => setTab(t.id)}
+                  className={`inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-black transition ${
+                    tab === t.id
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'text-slate-300 hover:bg-slate-800 hover:text-white'
+                  }`}
+                >
+                  <Icon className="h-3.5 w-3.5" />
+                  {t.label}
+                </button>
+              );
+            })}
+          </div>
+          <Link
+            to="/offseason"
+            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 text-xs font-black text-amber-200 transition hover:bg-amber-500/25"
+          >
+            <ArrowLeftRight className="h-3.5 w-3.5" />
+            {game.phase === 'OFF_SEASON' ? 'ドラフト・FA・補強' : 'トレード・助っ人'}
+          </Link>
         </div>
       </div>
 

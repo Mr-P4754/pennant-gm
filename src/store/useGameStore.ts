@@ -23,6 +23,19 @@ import {
   trainCoachAbroadInTeam,
   upgradeTeamFacility,
 } from '../engine/growth';
+import {
+  ensureOffseasonState,
+  executeTradeProposal,
+  finishDraftConference,
+  negotiateFaSigning,
+  negotiatePlayerContract,
+  refreshForeignCandidates,
+  releaseUserPlayer,
+  renewAllRemainingContracts,
+  signForeignCandidate,
+  signFreeAgentPlayer,
+  submitUserDraftPick,
+} from '../engine/offseason';
 import { clamp, PRNG } from '../engine/prng';
 import { commitLiveUserMatch, startNextSeason } from '../engine/seasonRunner';
 import type { GameConfig, GameState, SaveMeta } from '../types/game';
@@ -112,6 +125,30 @@ interface GameStoreState {
     leagueId: WinterLeagueId,
   ) => Promise<{ ok: boolean; injured?: boolean; reason?: string; summary?: string }>;
 
+  /** Phase 3: オフシーズン・補強アクション（ドラフト・契約更改・FA・トレード・助っ人） */
+  draftPick: (
+    prospectId: string,
+  ) => Promise<{ ok: boolean; wonLottery?: boolean; completed?: boolean; message: string }>;
+  finishDraft: () => Promise<void>;
+  negotiateContract: (
+    playerId: string,
+    offerSalary: number,
+  ) => Promise<{ ok: boolean; agreed: boolean; message: string }>;
+  releasePlayer: (playerId: string) => Promise<{ ok: boolean; message: string }>;
+  renewAllContracts: () => Promise<number>;
+  offerFaContract: (
+    playerId: string,
+    offerSalary: number,
+  ) => Promise<{ ok: boolean; signed: boolean; message: string }>;
+  acquireFreeAgent: (playerId: string) => Promise<{ ok: boolean; message: string }>;
+  proposeTrade: (
+    offerPlayerIds: string[],
+    targetTeamId: string,
+    targetPlayerId: string,
+  ) => Promise<{ ok: boolean; accepted: boolean; message: string }>;
+  acquireForeignPlayer: (candidateId: string) => Promise<{ ok: boolean; message: string }>;
+  scoutNewForeignPlayers: () => Promise<{ ok: boolean; message: string }>;
+
   /** バックアップ JSON 入出力 */
   getBackupJson: () => string | null;
   importBackupJson: (raw: string) => Promise<void>;
@@ -146,6 +183,10 @@ function ensureInitialAbilities(state: GameState): boolean {
       team.winterLeagueUsedCount = 0;
       patched = true;
     }
+  }
+  if (!state.offseason || state.offseason.year !== state.year) {
+    ensureOffseasonState(state);
+    patched = true;
   }
   return patched;
 }
@@ -633,6 +674,187 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         : '海外での実戦経験により大きく成長を遂げました！',
     });
     if (next.news.length > 80) next.news.length = 80;
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+    return res;
+  },
+
+  draftPick: async (prospectId) => {
+    const current = get().game;
+    if (!current) return { ok: false, message: 'ゲームが読み込まれていません' };
+    const next = structuredClone(current);
+    const res = submitUserDraftPick(next, prospectId);
+    if (!res.ok) {
+      set({ error: res.message });
+      return res;
+    }
+    next.news.unshift({
+      id: `draft_${Date.now()}`,
+      year: next.year,
+      dateLabel: 'ドラフト会議',
+      category: 'SYSTEM',
+      title: res.message,
+    });
+    if (next.news.length > 80) next.news.length = 80;
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+    return res;
+  },
+
+  finishDraft: async () => {
+    const current = get().game;
+    if (!current) return;
+    const next = structuredClone(current);
+    finishDraftConference(next);
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+  },
+
+  negotiateContract: async (playerId, offerSalary) => {
+    const current = get().game;
+    if (!current) return { ok: false, agreed: false, message: 'ゲームが読み込まれていません' };
+    const next = structuredClone(current);
+    const res = negotiatePlayerContract(next, playerId, offerSalary);
+    if (!res.ok) {
+      set({ error: res.message });
+      return res;
+    }
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+    return res;
+  },
+
+  releasePlayer: async (playerId) => {
+    const current = get().game;
+    if (!current) return { ok: false, message: 'ゲームが読み込まれていません' };
+    const next = structuredClone(current);
+    const res = releaseUserPlayer(next, playerId);
+    if (!res.ok) {
+      set({ error: res.message });
+      return res;
+    }
+    next.news.unshift({
+      id: `release_${Date.now()}`,
+      year: next.year,
+      dateLabel: '契約更改',
+      category: 'SYSTEM',
+      title: res.message,
+    });
+    if (next.news.length > 80) next.news.length = 80;
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+    return res;
+  },
+
+  renewAllContracts: async () => {
+    const current = get().game;
+    if (!current) return 0;
+    const next = structuredClone(current);
+    const count = renewAllRemainingContracts(next);
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+    return count;
+  },
+
+  offerFaContract: async (playerId, offerSalary) => {
+    const current = get().game;
+    if (!current) return { ok: false, signed: false, message: 'ゲームが読み込まれていません' };
+    const next = structuredClone(current);
+    const res = negotiateFaSigning(next, playerId, offerSalary);
+    if (!res.ok) {
+      set({ error: res.message });
+      return res;
+    }
+    next.news.unshift({
+      id: `fa_${Date.now()}`,
+      year: next.year,
+      dateLabel: 'FA交渉',
+      category: 'SYSTEM',
+      title: res.message,
+    });
+    if (next.news.length > 80) next.news.length = 80;
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+    return res;
+  },
+
+  acquireFreeAgent: async (playerId) => {
+    const current = get().game;
+    if (!current) return { ok: false, message: 'ゲームが読み込まれていません' };
+    const next = structuredClone(current);
+    const res = signFreeAgentPlayer(next, playerId);
+    if (!res.ok) {
+      set({ error: res.message });
+      return res;
+    }
+    next.news.unshift({
+      id: `free_${Date.now()}`,
+      year: next.year,
+      dateLabel: '自由契約',
+      category: 'SYSTEM',
+      title: res.message,
+    });
+    if (next.news.length > 80) next.news.length = 80;
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+    return res;
+  },
+
+  proposeTrade: async (offerPlayerIds, targetTeamId, targetPlayerId) => {
+    const current = get().game;
+    if (!current) return { ok: false, accepted: false, message: 'ゲームが読み込まれていません' };
+    const next = structuredClone(current);
+    const res = executeTradeProposal(next, offerPlayerIds, targetTeamId, targetPlayerId);
+    if (!res.ok) {
+      set({ error: res.message });
+      return res;
+    }
+    if (res.accepted) {
+      next.news.unshift({
+        id: `trade_${Date.now()}`,
+        year: next.year,
+        dateLabel: next.phase === 'OFF_SEASON' ? 'オフ補強' : `${next.year}年`,
+        category: 'SYSTEM',
+        title: res.message,
+      });
+      if (next.news.length > 80) next.news.length = 80;
+    }
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+    return res;
+  },
+
+  acquireForeignPlayer: async (candidateId) => {
+    const current = get().game;
+    if (!current) return { ok: false, message: 'ゲームが読み込まれていません' };
+    const next = structuredClone(current);
+    const res = signForeignCandidate(next, candidateId);
+    if (!res.ok) {
+      set({ error: res.message });
+      return res;
+    }
+    next.news.unshift({
+      id: `foreign_${Date.now()}`,
+      year: next.year,
+      dateLabel: next.phase === 'OFF_SEASON' ? 'オフ補強' : `${next.year}年`,
+      category: 'SYSTEM',
+      title: res.message,
+    });
+    if (next.news.length > 80) next.news.length = 80;
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+    return res;
+  },
+
+  scoutNewForeignPlayers: async () => {
+    const current = get().game;
+    if (!current) return { ok: false, message: 'ゲームが読み込まれていません' };
+    const next = structuredClone(current);
+    const res = refreshForeignCandidates(next);
+    if (!res.ok) {
+      set({ error: res.message });
+      return res;
+    }
     await saveGameToDB(next);
     set({ game: next, error: null });
     return res;

@@ -16,6 +16,11 @@ import {
   processDailyConditionAndTraining,
 } from './growth';
 import { applyBoxScoreToPlayers, MatchSession } from './matchEngine';
+import {
+  ensureOffseasonState,
+  finishDraftConference,
+  renewAllRemainingContracts,
+} from './offseason';
 import { PRNG } from './prng';
 import { calcPlayerOverall, formatMoney } from './rank';
 import { formatSeasonDateLabel, generateRegularSeasonSchedule } from './schedule';
@@ -365,6 +370,8 @@ function finalizeSeasonToOffseason(state: GameState): void {
     });
   } else {
     state.phase = 'OFF_SEASON';
+    // オフシーズン補強（ドラフト・契約更改・FA・自由契約・助っ人）データを自動生成
+    ensureOffseasonState(state, true);
   }
 }
 
@@ -499,6 +506,20 @@ function advanceOneDayInPlace(state: GameState, rng: PRNG): GameBoxScore[] {
  */
 export function startNextSeason(inputState: GameState): GameState {
   const state: GameState = structuredClone(inputState);
+  // ドラフト・契約更改が未了のまま次シーズンへ進む場合は自動完了させる
+  if (state.offseason) {
+    if (!state.offseason.draftCompleted) {
+      finishDraftConference(state);
+    }
+    if (!state.offseason.contractsCompleted) {
+      renewAllRemainingContracts(state);
+    }
+  }
+  const userRenewedIds = new Set(
+    Object.values(state.offseason?.contracts ?? {})
+      .filter((c) => c.resolved && c.decision === 'RENEWED')
+      .map((c) => c.playerId),
+  );
   const rng = new PRNG(state.seed);
   const prevYear = state.year;
   const nextYear = prevYear + 1;
@@ -534,13 +555,15 @@ export function startNextSeason(inputState: GameState): GameState {
     applyOffseasonGrowthAndAging(player, trainLv, rng, coachBonus.trainingMult);
     player.injuryDays = 0;
 
-    // 年俸の簡易自動改定（総合力に応じて調整）
-    const ovr = calcPlayerOverall(player);
-    const targetSalary = Math.max(
-      500,
-      Math.round((Math.pow(Math.max(0, ovr - 35), 2.15) * 4.2) / 50) * 50,
-    );
-    player.salary = Math.round((player.salary * 0.65 + targetSalary * 0.35) / 50) * 50;
+    // 年俸の簡易自動改定（ユーザーが契約更改済みの選手は合意年俸を維持）
+    if (!userRenewedIds.has(player.id)) {
+      const ovr = calcPlayerOverall(player);
+      const targetSalary = Math.max(
+        500,
+        Math.round((Math.pow(Math.max(0, ovr - 35), 2.15) * 4.2) / 50) * 50,
+      );
+      player.salary = Math.round((player.salary * 0.65 + targetSalary * 0.35) / 50) * 50;
+    }
   }
 
   // 全12球団の収支リセット・コーチ年次更新・ウィンターリーグ枠リセットと編成見直し
@@ -573,6 +596,7 @@ export function startNextSeason(inputState: GameState): GameState {
   state.phase = 'REGULAR_SEASON';
   state.schedule = nextSchedule;
   state.postseason = [];
+  state.offseason = undefined;
   state.seed = rng.getSeed();
 
   pushNews(state, {

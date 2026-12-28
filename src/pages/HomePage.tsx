@@ -134,15 +134,24 @@ export function HomePage() {
           {/* 進行ボタン群（タップ領域 44px以上確保） */}
           <div className="flex flex-wrap gap-2">
             {game.phase === 'OFF_SEASON' ? (
-              <button
-                type="button"
-                disabled={isSimulating}
-                onClick={proceedToNextSeason}
-                className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-6 py-3 text-sm font-black text-slate-950 shadow-lg shadow-emerald-500/20 hover:bg-emerald-400 disabled:opacity-50 sm:w-auto"
-              >
-                <Sparkles className="h-4 w-4" />
-                {game.year + 1}年シーズンへ進む
-              </button>
+              <>
+                <Link
+                  to="/offseason"
+                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-amber-400 px-5 py-3 text-sm font-black text-slate-950 shadow-lg shadow-amber-400/20 hover:bg-amber-300 sm:w-auto"
+                >
+                  <Trophy className="h-4 w-4" />
+                  オフ補強（ドラフト・更改・FA・トレード）
+                </Link>
+                <button
+                  type="button"
+                  disabled={isSimulating}
+                  onClick={proceedToNextSeason}
+                  className="inline-flex min-h-[48px] w-full items-center justify-center gap-2 rounded-xl bg-emerald-500 px-5 py-3 text-sm font-black text-slate-950 shadow-lg shadow-emerald-500/20 hover:bg-emerald-400 disabled:opacity-50 sm:w-auto"
+                >
+                  <Sparkles className="h-4 w-4" />
+                  {game.year + 1}年シーズンへ進む
+                </button>
+              </>
             ) : game.phase === 'GAME_OVER' ? (
               <Link
                 to="/"

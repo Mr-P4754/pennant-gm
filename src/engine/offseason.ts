@@ -1,0 +1,1153 @@
+import { assignInitialSpecialAbilities } from '../data/abilities';
+import {
+  FOREIGN_FIRST_INITIALS,
+  FOREIGN_LAST_NAMES,
+  JP_FIRST_NAMES,
+  JP_LAST_NAMES,
+} from '../data/names';
+import type {
+  ContractOfferState,
+  DraftProspect,
+  FaMarketPlayer,
+  ForeignCandidate,
+  GameState,
+  OffseasonState,
+} from '../types/game';
+import {
+  createEmptyStatsBundle,
+  type BatterAbilities,
+  type GrowthType,
+  type PitchCategory,
+  type PitchEntry,
+  type PitcherAbilities,
+  type Player,
+  type Position,
+} from '../types/player';
+import { autoManageTeamRoster, getTeamPlayers } from './aiManager';
+import { isInDeficitPenalty } from './finance';
+import { getPlayerGrowthPhase } from './growth';
+import { clamp, PRNG } from './prng';
+import { calcPlayerOverall, formatMoney } from './rank';
+import { computeLeagueStandings } from './standings';
+
+const PITCH_CATEGORIES: PitchCategory[] = [
+  'SLIDER',
+  'CURVE',
+  'FORK',
+  'CHANGEUP',
+  'SINKER',
+  'CUTTER',
+  'SCHUT',
+];
+
+const BATTER_POSITIONS: Exclude<Position, 'P'>[] = [
+  'C',
+  '1B',
+  '2B',
+  '3B',
+  'SS',
+  'LF',
+  'CF',
+  'RF',
+];
+
+/** ドラフト契約金（巡目別・万円） */
+export const DRAFT_SIGNING_BONUSES: Record<number, number> = {
+  1: 10000, // 1億円
+  2: 6000, // 6,000万円
+  3: 4000, // 4,000万円
+  4: 2500, // 2,500万円
+  5: 1500, // 1,500万円
+};
+
+/** チーム内で未使用の背番号を割り当てる */
+function assignFreeUniformNumber(teamId: string, players: Record<string, Player>, rng: PRNG): number {
+  const used = new Set(
+    getTeamPlayers(teamId, players).map((p) => p.uniformNumber),
+  );
+  for (let i = 0; i < 120; i++) {
+    const n = rng.int(1, 99);
+    if (!used.has(n)) return n;
+  }
+  return rng.int(100, 199);
+}
+
+/** 既存選手と重複しない名前を生成 */
+function generateUniqueName(
+  rng: PRNG,
+  isForeign: boolean,
+  existingPlayers: Record<string, Player>,
+  extraUsed: Set<string>,
+): string {
+  const used = new Set<string>(extraUsed);
+  for (const p of Object.values(existingPlayers)) used.add(p.name);
+  for (let i = 0; i < 40; i++) {
+    const name = isForeign
+      ? `${rng.pick(FOREIGN_FIRST_INITIALS)}${rng.pick(FOREIGN_LAST_NAMES)}`
+      : `${rng.pick(JP_LAST_NAMES)} ${rng.pick(JP_FIRST_NAMES)}`;
+    if (!used.has(name)) {
+      extraUsed.add(name);
+      return name;
+    }
+  }
+  const fallback = isForeign
+    ? `${rng.pick(FOREIGN_FIRST_INITIALS)}${rng.pick(FOREIGN_LAST_NAMES)}${rng.int(2, 9)}`
+    : `${rng.pick(JP_LAST_NAMES)} ${rng.pick(JP_FIRST_NAMES)}`;
+  extraUsed.add(fallback);
+  return fallback;
+}
+
+/** 新人・助っ人選手の共通生成ヘルパー */
+function buildGeneratedPlayer(params: {
+  id: string;
+  name: string;
+  isForeign: boolean;
+  age: number;
+  primaryPosition: Position;
+  baseAbility: number;
+  growthType: GrowthType;
+  year: number;
+  isStarPotential: boolean;
+  rng: PRNG;
+}): Player {
+  const { id, name, isForeign, age, primaryPosition, baseAbility, growthType, year, isStarPotential, rng } = params;
+  const isPitcher = primaryPosition === 'P';
+  const throwHand = rng.chance(isPitcher ? 0.3 : 0.2) ? 'L' : 'R';
+  const batHand = isPitcher
+    ? throwHand
+    : rng.chance(0.08)
+      ? 'S'
+      : rng.chance(0.42)
+        ? 'L'
+        : 'R';
+
+  const batter: BatterAbilities = isPitcher
+    ? {
+        trajectory: 1,
+        contact: clamp(Math.round(rng.normal(22, 6)), 12, 42),
+        power: clamp(Math.round(rng.normal(24, 7)), 12, 46),
+        speed: clamp(Math.round(rng.normal(38, 8)), 20, 62),
+        arm: clamp(Math.round(rng.normal(68, 8)), 45, 88),
+        fielding: clamp(Math.round(rng.normal(52, 8)), 30, 75),
+        catching: clamp(Math.round(rng.normal(50, 8)), 30, 75),
+      }
+    : {
+        trajectory: clamp(Math.round(rng.normal(baseAbility >= 64 ? 3 : 2.3, 0.7)), 1, 4) as 1 | 2 | 3 | 4,
+        contact: clamp(Math.round(rng.normal(baseAbility, 10)), 25, 92),
+        power: clamp(
+          Math.round(
+            rng.normal(
+              baseAbility + (isForeign ? 10 : primaryPosition === '1B' || primaryPosition === '3B' ? 6 : -2),
+              11,
+            ),
+          ),
+          25,
+          96,
+        ),
+        speed: clamp(
+          Math.round(
+            rng.normal(
+              baseAbility + (primaryPosition === 'CF' || primaryPosition === 'SS' ? 8 : primaryPosition === 'C' ? -10 : 0),
+              11,
+            ),
+          ),
+          22,
+          95,
+        ),
+        arm: clamp(Math.round(rng.normal(baseAbility + 2, 10)), 30, 92),
+        fielding: clamp(
+          Math.round(
+            rng.normal(
+              baseAbility + (primaryPosition === 'SS' || primaryPosition === 'C' ? 5 : isForeign ? -6 : 0),
+              10,
+            ),
+          ),
+          25,
+          92,
+        ),
+        catching: clamp(Math.round(rng.normal(baseAbility - 2, 10)), 25, 90),
+      };
+
+  let pitcher: PitcherAbilities | undefined;
+  if (isPitcher) {
+    const isStarter = rng.chance(0.55);
+    const numPitches = baseAbility >= 66 ? rng.int(3, 4) : rng.int(2, 3);
+    const selectedCats = rng.shuffle(PITCH_CATEGORIES).slice(0, numPitches);
+    const pitches: PitchEntry[] = selectedCats.map((type, idx) => ({
+      type,
+      level: clamp(Math.round(rng.normal(idx === 0 ? (baseAbility - 32) / 9 : (baseAbility - 42) / 10, 1.0)), 1, 7),
+    }));
+    pitcher = {
+      velocity: clamp(Math.round(rng.normal(136 + baseAbility * 0.2 + (isForeign ? 4 : 0), 3.6)), 134, 163),
+      control: clamp(Math.round(rng.normal(baseAbility + (isForeign ? -4 : 1), 10)), 25, 92),
+      stamina: clamp(Math.round(rng.normal(isStarter ? baseAbility + 8 : baseAbility - 12, 10)), 28, 94),
+      pitches,
+      starterFit: isStarter ? rng.int(75, 100) : rng.int(20, 55),
+      relieverFit: isStarter ? rng.int(45, 78) : rng.int(78, 100),
+      closerFit: !isStarter && rng.chance(0.35) ? rng.int(75, 96) : rng.int(15, 55),
+    };
+  }
+
+  const positionFit: Partial<Record<Position, number>> =
+    primaryPosition === 'LF' || primaryPosition === 'CF' || primaryPosition === 'RF'
+      ? { LF: 100, CF: 100, RF: 100 }
+      : { [primaryPosition]: 100 };
+
+  if (!isPitcher && rng.chance(0.4)) {
+    const sub = rng.pick(BATTER_POSITIONS.filter((pos) => pos !== primaryPosition));
+    if (sub === 'LF' || sub === 'CF' || sub === 'RF') {
+      positionFit.LF = Math.max(positionFit.LF ?? 0, 70);
+      positionFit.CF = Math.max(positionFit.CF ?? 0, 70);
+      positionFit.RF = Math.max(positionFit.RF ?? 0, 70);
+    } else {
+      positionFit[sub] = rng.int(58, 82);
+    }
+  }
+
+  const player: Player = {
+    id,
+    name,
+    teamId: null,
+    isForeign,
+    isRetired: false,
+    uniformNumber: rng.int(1, 99),
+    age,
+    proYears: isForeign ? 1 : 0,
+    throwHand,
+    batHand,
+    primaryPosition,
+    positionFit,
+    batter,
+    pitcher,
+    specialAbilities: [],
+    condition: 0,
+    fatigue: 0,
+    injuryDays: 0,
+    growthType,
+    potential: clamp(Math.round(rng.normal(isStarPotential ? 84 : 68, 9)), 48, 99),
+    trainingFocus: 'BALANCED',
+    awakened: false,
+    salary: isForeign ? Math.round((clamp(baseAbility * 200, 6000, 26000)) / 500) * 500 : 1000,
+    contractYearsLeft: 1,
+    popularity: clamp(Math.round(baseAbility * 0.65), 15, 85),
+    faPoints: 0,
+    rosterStatus: 'NI_GUN',
+    seasonStats: createEmptyStatsBundle(),
+    careerStats: createEmptyStatsBundle(),
+    yearlyHistory: [],
+  };
+
+  player.specialAbilities = assignInitialSpecialAbilities(rng, player, isStarPotential);
+  player.initialAbilities = {
+    recordedYear: year,
+    batter: { ...player.batter },
+    pitcher: player.pitcher
+      ? {
+          velocity: player.pitcher.velocity,
+          control: player.pitcher.control,
+          stamina: player.pitcher.stamina,
+          pitches: player.pitcher.pitches.map((pt) => ({ ...pt })),
+        }
+      : undefined,
+  };
+  return player;
+}
+
+/** ドラフト候補生の二つ名を能力から自動付与 */
+function pickProspectNickname(player: Player, grade: DraftProspect['scoutGrade']): string {
+  if (player.primaryPosition === 'P' && player.pitcher) {
+    if (grade === 'S') return '世代No.1の怪物右腕'.replace('右', player.throwHand === 'L' ? '左' : '右');
+    if (player.pitcher.velocity >= 152) return '剛速球の豪腕';
+    if (player.pitcher.pitches.reduce((s, x) => s + x.level, 0) >= 10) return '魔球操る技巧派';
+    if (player.pitcher.control >= 68) return '精密機械';
+    if (player.pitcher.stamina >= 72) return '完投型エース候補';
+    return '将来性豊かな好投手';
+  }
+  if (grade === 'S') return '10年に1人の逸材';
+  if (player.batter.power >= 72) return '和製大砲候補';
+  if (player.batter.speed >= 76) return '球界屈指の韋駄天';
+  if (player.batter.contact >= 70) return '安打製造機候補';
+  if (player.batter.fielding >= 72) return 'ゴールデングラブ候補';
+  return 'センス抜群の好打者';
+}
+
+/** ドラフト候補生48名を生成（高卒・大卒・社会人・ゲームエイト準拠バランス） */
+export function generateDraftProspects(
+  state: GameState,
+  rng: PRNG,
+  count = 48,
+): DraftProspect[] {
+  const usedNames = new Set<string>();
+  const prospects: DraftProspect[] = [];
+
+  for (let i = 0; i < count; i++) {
+    const isPitcher = i < Math.round(count * 0.48);
+    const primaryPosition: Position = isPitcher ? 'P' : rng.pick(BATTER_POSITIONS);
+    const origin: DraftProspect['origin'] = rng.pick([
+      'HIGH_SCHOOL',
+      'HIGH_SCHOOL',
+      'UNIVERSITY',
+      'UNIVERSITY',
+      'INDUSTRIAL',
+    ]);
+    const age = origin === 'HIGH_SCHOOL' ? 18 : origin === 'UNIVERSITY' ? 22 : rng.int(23, 25);
+
+    // 記事準拠：高卒は早熟〜普通寄り＋原石枠、大卒・社会人は即戦力＋晩成・超晩成が出やすい
+    const growthType: GrowthType =
+      origin === 'HIGH_SCHOOL'
+        ? rng.pick(['SUPER_EARLY', 'EARLY', 'EARLY', 'NORMAL', 'NORMAL', 'LATE'])
+        : rng.pick(['NORMAL', 'NORMAL', 'LATE', 'LATE', 'SUPER_LATE', 'EARLY']);
+
+    // 目玉枠（上位6名ほどはS評価の怪物級）
+    const isTopGem = i % 8 === 0;
+    const isUpper = i % 4 === 1;
+    const originReadyBonus = origin === 'INDUSTRIAL' ? 6 : origin === 'UNIVERSITY' ? 4 : -3;
+    const baseAbility = isTopGem
+      ? rng.int(64, 73) + originReadyBonus
+      : isUpper
+        ? rng.int(55, 64) + originReadyBonus
+        : rng.int(44, 56) + originReadyBonus;
+
+    const id = `DR_${state.year}_${String(i + 1).padStart(3, '0')}`;
+    const name = generateUniqueName(rng, false, state.players, usedNames);
+    const player = buildGeneratedPlayer({
+      id,
+      name,
+      isForeign: false,
+      age,
+      primaryPosition,
+      baseAbility,
+      growthType,
+      year: state.year + 1,
+      isStarPotential: isTopGem,
+      rng,
+    });
+    const ovr = calcPlayerOverall(player);
+    const scoutGrade: DraftProspect['scoutGrade'] =
+      ovr >= 66 || isTopGem ? 'S' : ovr >= 58 ? 'A' : ovr >= 50 ? 'B' : 'C';
+    player.salary = scoutGrade === 'S' ? 1500 : scoutGrade === 'A' ? 1200 : 800;
+
+    prospects.push({
+      id,
+      origin,
+      nickname: pickProspectNickname(player, scoutGrade),
+      scoutGrade,
+      player,
+      draftedByTeamId: null,
+      draftRound: null,
+    });
+  }
+
+  // スカウト評価・総合力順に並べる
+  const gradeRank = { S: 0, A: 1, B: 2, C: 3 };
+  prospects.sort(
+    (a, b) =>
+      gradeRank[a.scoutGrade] - gradeRank[b.scoutGrade] ||
+      calcPlayerOverall(b.player) - calcPlayerOverall(a.player),
+  );
+  return prospects;
+}
+
+/** 助っ人外国人候補6名（投手3・野手3）を生成（スカウト網Lvで品質向上） */
+export function generateForeignCandidates(
+  state: GameState,
+  scoutingLv: number,
+  rng: PRNG,
+  nonce = 0,
+): ForeignCandidate[] {
+  const usedNames = new Set<string>();
+  const candidates: ForeignCandidate[] = [];
+  const scoutBonus = (scoutingLv - 1) * 2.4;
+
+  for (let i = 0; i < 6; i++) {
+    const isPitcher = i < 3;
+    const primaryPosition: Position = isPitcher ? 'P' : rng.pick(['1B', '3B', 'LF', 'RF', 'CF']);
+    const age = rng.int(25, 32);
+    const baseAbility = clamp(Math.round(rng.normal(67 + scoutBonus, 7.5)), 54, 84);
+    const id = `FR_${state.year}_${nonce}_${i + 1}_${rng.int(100, 999)}`;
+    const name = generateUniqueName(rng, true, state.players, usedNames);
+    const player = buildGeneratedPlayer({
+      id,
+      name,
+      isForeign: true,
+      age,
+      primaryPosition,
+      baseAbility,
+      growthType: rng.pick(['EARLY', 'NORMAL', 'NORMAL', 'LATE']),
+      year: state.year,
+      isStarPotential: baseAbility >= 74,
+      rng,
+    });
+    const ovr = calcPlayerOverall(player);
+    const signingFee = Math.round(clamp((ovr - 40) * 550, 7000, 32000) / 500) * 500;
+    player.salary = Math.round((signingFee * 0.75) / 500) * 500;
+
+    const scoutReport = isPitcher
+      ? player.pitcher!.velocity >= 155
+        ? '155km超の剛速球が武器の即戦力助っ人'
+        : '変化球と安定感で試合を作れる優良外国人'
+      : player.batter.power >= 80
+        ? '一発長打で流れを変える大砲候補'
+        : '広角に打ち分けるバランスの良い中軸候補';
+
+    candidates.push({
+      id,
+      signingFee,
+      scoutReport,
+      player,
+      signed: false,
+    });
+  }
+
+  candidates.sort((a, b) => calcPlayerOverall(b.player) - calcPlayerOverall(a.player));
+  return candidates;
+}
+
+/** 契約更改の要求年俸を算出（今季成績＋総合力＋年齢） */
+export function calcDemandedSalary(player: Player): number {
+  const ovr = calcPlayerOverall(player);
+  const sb = player.seasonStats.batting;
+  const sp = player.seasonStats.pitching;
+
+  let perfFactor = 1.0;
+  if (player.primaryPosition === 'P') {
+    const era = sp.outsPitched > 0 ? (sp.earnedRuns * 27) / sp.outsPitched : 4.2;
+    if (sp.wins >= 10 || sp.saves >= 20 || sp.holds >= 20) perfFactor = 1.28;
+    else if (sp.outsPitched >= 120 && era <= 3.2) perfFactor = 1.18;
+    else if (sp.games === 0) perfFactor = 0.85;
+    else if (era >= 5.2) perfFactor = 0.88;
+  } else {
+    const avg = sb.ab > 0 ? sb.hits / sb.ab : 0.24;
+    if (sb.hr >= 20 || (sb.ab >= 200 && avg >= 0.3)) perfFactor = 1.3;
+    else if (sb.ab >= 180 && avg >= 0.27) perfFactor = 1.15;
+    else if (sb.games === 0) perfFactor = 0.85;
+    else if (sb.ab >= 100 && avg < 0.21) perfFactor = 0.88;
+  }
+
+  const baseTarget = Math.max(
+    550,
+    Math.round((Math.pow(Math.max(0, ovr - 35), 2.15) * 4.2) / 50) * 50,
+  );
+  const blended = player.salary * 0.55 + baseTarget * 0.45 * perfFactor;
+  const rounded = Math.max(500, Math.round(blended / 50) * 50);
+  // 現実的な上下限（-30%〜+80%）
+  return clamp(
+    rounded,
+    Math.max(500, Math.round((player.salary * 0.7) / 50) * 50),
+    Math.round((player.salary * 1.8) / 50) * 50,
+  );
+}
+
+/** オフシーズン状態を生成・補完する（シーズン中でも助っ人候補のみ先行補完可能） */
+export function ensureOffseasonState(state: GameState, forceRebuildForOffseason = false): OffseasonState {
+  if (
+    state.offseason &&
+    !forceRebuildForOffseason &&
+    state.offseason.year === state.year
+  ) {
+    return state.offseason;
+  }
+
+  const rng = new PRNG(state.seed ^ (state.year * 2654435761));
+  const userTeam = state.teams[state.userTeamId];
+  const scoutingLv = userTeam?.facilities.scouting ?? 1;
+
+  const isOff = state.phase === 'OFF_SEASON';
+  const draftProspects = isOff ? generateDraftProspects(state, rng, 48) : [];
+
+  // 自球団の契約更改リスト
+  const contracts: Record<string, ContractOfferState> = {};
+  if (isOff) {
+    for (const p of getTeamPlayers(state.userTeamId, state.players)) {
+      contracts[p.id] = {
+        playerId: p.id,
+        currentSalary: p.salary,
+        demandedSalary: calcDemandedSalary(p),
+        resolved: false,
+      };
+    }
+  }
+
+  // FA市場（他11球団の主力から6〜8名がFA宣言）
+  const faMarket: FaMarketPlayer[] = [];
+  if (isOff) {
+    const otherStars = Object.values(state.players)
+      .filter(
+        (p) =>
+          !p.isRetired &&
+          p.teamId &&
+          p.teamId !== state.userTeamId &&
+          !p.isForeign &&
+          p.age >= 27 &&
+          p.age <= 35 &&
+          calcPlayerOverall(p) >= 65,
+      )
+      .sort((a, b) => calcPlayerOverall(b) - calcPlayerOverall(a));
+
+    const pickedFa = rng.shuffle(otherStars.slice(0, 32)).slice(0, 8);
+    for (const p of pickedFa) {
+      const rank: FaMarketPlayer['rank'] =
+        p.salary >= 15000 ? 'A' : p.salary >= 7000 ? 'B' : 'C';
+      const demandedSalary = Math.round((calcDemandedSalary(p) * 1.15) / 100) * 100;
+      const compensationFee =
+        rank === 'A'
+          ? Math.round((p.salary * 0.5) / 100) * 100
+          : rank === 'B'
+            ? Math.round((p.salary * 0.3) / 100) * 100
+            : 0;
+      faMarket.push({
+        playerId: p.id,
+        fromTeamId: p.teamId!,
+        rank,
+        demandedSalary,
+        compensationFee,
+        signedByTeamId: null,
+      });
+    }
+  }
+
+  // 自由契約（トライアウト）市場：他球団の低迷ベテランを数名放出
+  const freeAgentPoolIds: string[] = [];
+  if (isOff) {
+    const releaseCandidates = Object.values(state.players)
+      .filter(
+        (p) =>
+          !p.isRetired &&
+          p.teamId &&
+          p.teamId !== state.userTeamId &&
+          p.rosterStatus === 'NI_GUN' &&
+          p.age >= 28 &&
+          calcPlayerOverall(p) <= 56 &&
+          !faMarket.some((f) => f.playerId === p.id),
+      );
+    for (const p of rng.shuffle(releaseCandidates).slice(0, 10)) {
+      p.teamId = null;
+      p.salary = Math.max(500, Math.round((p.salary * 0.5) / 50) * 50);
+      freeAgentPoolIds.push(p.id);
+    }
+  }
+
+  const foreignCandidates = generateForeignCandidates(state, scoutingLv, rng, 0);
+
+  const offseason: OffseasonState = {
+    year: state.year,
+    draftProspects,
+    draftRound: isOff ? 1 : 0,
+    draftCompleted: !isOff,
+    draftLog: [],
+    contracts,
+    contractsCompleted: !isOff,
+    faMarket,
+    freeAgentPoolIds,
+    foreignCandidates,
+  };
+
+  state.offseason = offseason;
+  state.seed = rng.getSeed();
+  return offseason;
+}
+
+// =========================================================================
+// 1. ドラフト会議エンジン（1巡目競合抽選＋2〜5巡目ウェーバー）
+// =========================================================================
+
+/** 球団のドラフト順（前季下位から）を算出 */
+function getDraftOrderTeamIds(state: GameState): string[] {
+  const cu = computeLeagueStandings(state, 'CU');
+  const pf = computeLeagueStandings(state, 'PF');
+  const combined = [...cu, ...pf].sort((a, b) => a.winPct - b.winPct);
+  return combined.map((r) => r.teamId);
+}
+
+/** 候補生を正式に球団へ入団登録する */
+function enrollDraftedProspect(
+  state: GameState,
+  prospect: DraftProspect,
+  teamId: string,
+  round: number,
+  rng: PRNG,
+): void {
+  prospect.draftedByTeamId = teamId;
+  prospect.draftRound = round;
+  const newPlayer: Player = structuredClone(prospect.player);
+  newPlayer.teamId = teamId;
+  newPlayer.proYears = 1;
+  newPlayer.rosterStatus = 'NI_GUN';
+  newPlayer.uniformNumber = assignFreeUniformNumber(teamId, state.players, rng);
+  state.players[newPlayer.id] = newPlayer;
+
+  const bonus = DRAFT_SIGNING_BONUSES[round] ?? 1500;
+  const team = state.teams[teamId];
+  if (team) {
+    team.finance.funds -= bonus;
+    team.finance.yearlyExpense.acquisitions += bonus;
+  }
+}
+
+/**
+ * ユーザーのドラフト指名を実行する。
+ * - 1巡目：他11球団と同時入札 → 競合発生時は抽選！外れた場合は外れ1位を再指名可能。
+ * - 2〜5巡目：ユーザー指名＋他11球団の同巡指名を一括進行。
+ */
+export function submitUserDraftPick(
+  state: GameState,
+  prospectId: string,
+): { ok: boolean; wonLottery?: boolean; completed?: boolean; message: string } {
+  const off = ensureOffseasonState(state);
+  if (off.draftCompleted || off.draftRound === 0) {
+    return { ok: false, message: 'ドラフト会議は既に終了しています' };
+  }
+  const target = off.draftProspects.find((p) => p.id === prospectId);
+  if (!target || target.draftedByTeamId) {
+    return { ok: false, message: '既に指名済み、または無効な候補生です' };
+  }
+
+  const rng = new PRNG(state.seed);
+  const round = off.draftRound;
+  const userTeam = state.teams[state.userTeamId];
+  const otherTeamIds = getDraftOrderTeamIds(state).filter((id) => id !== state.userTeamId);
+
+  // 1巡目：同時入札＆競合抽選システム
+  if (round === 1) {
+    const alreadyPickedTeamIds = new Set(
+      off.draftProspects
+        .filter((p) => p.draftRound === 1 && p.draftedByTeamId)
+        .map((p) => p.draftedByTeamId!),
+    );
+    const activeCpuTeams = otherTeamIds.filter((id) => !alreadyPickedTeamIds.has(id));
+    const available = off.draftProspects.filter((p) => !p.draftedByTeamId);
+
+    // 各球団の入札先を決定（CPUは上位6名のS/A評価、特に捕手・強投手を好む）
+    const bids = new Map<string, string[]>();
+    const addBid = (pid: string, tid: string) => {
+      const list = bids.get(pid) ?? [];
+      list.push(tid);
+      bids.set(pid, list);
+    };
+    addBid(target.id, state.userTeamId);
+
+    const topPool = available.slice(0, Math.min(10, available.length));
+    for (const cpuId of activeCpuTeams) {
+      // S評価なら競合しやすくする
+      const choice =
+        topPool.length > 0
+          ? rng.pick(topPool.slice(0, Math.min(6, topPool.length)))
+          : available[0];
+      if (choice) addBid(choice.id, cpuId);
+    }
+
+    const userContenders = bids.get(target.id) ?? [state.userTeamId];
+    let userWon = true;
+
+    for (const [pid, contenders] of bids.entries()) {
+      const pr = off.draftProspects.find((x) => x.id === pid);
+      if (!pr || pr.draftedByTeamId) continue;
+      const winnerTeamId = contenders.length === 1 ? contenders[0] : rng.pick(contenders);
+      enrollDraftedProspect(state, pr, winnerTeamId, 1, rng);
+
+      if (pid === target.id) {
+        userWon = winnerTeamId === state.userTeamId;
+        if (contenders.length > 1) {
+          off.draftLog.unshift(
+            userWon
+              ? `【1位抽選的中！】${contenders.length}球団競合の末、${userTeam.shortName}が${pr.player.name}の交渉権を獲得！`
+              : `【1位抽選外れ】${contenders.length}球団競合で${state.teams[winnerTeamId].shortName}が${pr.player.name}を獲得。外れ1位を指名してください。`,
+          );
+        } else {
+          off.draftLog.unshift(
+            `【1位単独指名】${userTeam.shortName}が${pr.player.name}を単独指名で獲得！`,
+          );
+        }
+      }
+    }
+
+    if (!userWon) {
+      state.seed = rng.getSeed();
+      return {
+        ok: true,
+        wonLottery: false,
+        completed: false,
+        message: `${userContenders.length}球団競合の抽選に外れました…外れ1位候補を指名してください！`,
+      };
+    }
+
+    // 抽選外れのCPU球団も外れ1位を確定させて2巡目へ進む
+    const remainingCpu = otherTeamIds.filter(
+      (id) => !off.draftProspects.some((p) => p.draftRound === 1 && p.draftedByTeamId === id),
+    );
+    for (const cpuId of remainingCpu) {
+      const nextBest = off.draftProspects.find((p) => !p.draftedByTeamId);
+      if (nextBest) enrollDraftedProspect(state, nextBest, cpuId, 1, rng);
+    }
+
+    off.draftRound = 2;
+    state.seed = rng.getSeed();
+    return {
+      ok: true,
+      wonLottery: true,
+      completed: false,
+      message:
+        userContenders.length > 1
+          ? `${userContenders.length}球団競合を制し、${target.player.name}の交渉権を獲得しました！`
+          : `${target.player.name}を1位単独指名で獲得しました！`,
+    };
+  }
+
+  // 2〜5巡目：ユーザー指名＋他球団指名
+  enrollDraftedProspect(state, target, state.userTeamId, round, rng);
+  off.draftLog.unshift(`【${round}位指名】${userTeam.shortName}が${target.player.name}を指名`);
+
+  const cpuOrder = round % 2 === 0 ? otherTeamIds : [...otherTeamIds].reverse();
+  for (const cpuId of cpuOrder) {
+    const remaining = off.draftProspects.filter((p) => !p.draftedByTeamId);
+    if (remaining.length === 0) break;
+    const pick = rng.pick(remaining.slice(0, Math.min(3, remaining.length)));
+    enrollDraftedProspect(state, pick, cpuId, round, rng);
+  }
+
+  if (round >= 5) {
+    off.draftRound = 0;
+    off.draftCompleted = true;
+    off.draftLog.unshift('全5巡のドラフト会議が終了しました！');
+    state.seed = rng.getSeed();
+    return {
+      ok: true,
+      completed: true,
+      message: `${round}位で${target.player.name}を指名！ドラフト会議が終了しました。`,
+    };
+  }
+
+  off.draftRound = round + 1;
+  state.seed = rng.getSeed();
+  return {
+    ok: true,
+    completed: false,
+    message: `${round}位で${target.player.name}を指名しました（次は${round + 1}巡目）`,
+  };
+}
+
+/** ユーザーがドラフト選択終了を選んだ場合、残り巡目のCPU指名を自動完了する */
+export function finishDraftConference(state: GameState): void {
+  const off = ensureOffseasonState(state);
+  if (off.draftCompleted) return;
+  const rng = new PRNG(state.seed);
+  const otherTeamIds = getDraftOrderTeamIds(state).filter((id) => id !== state.userTeamId);
+
+  for (let r = Math.max(1, off.draftRound); r <= 5; r++) {
+    for (const cpuId of otherTeamIds) {
+      const already = off.draftProspects.some((p) => p.draftRound === r && p.draftedByTeamId === cpuId);
+      if (already) continue;
+      const nextBest = off.draftProspects.find((p) => !p.draftedByTeamId);
+      if (nextBest) enrollDraftedProspect(state, nextBest, cpuId, r, rng);
+    }
+  }
+  off.draftRound = 0;
+  off.draftCompleted = true;
+  off.draftLog.unshift('自球団は選択終了しました（ドラフト会議終了）');
+  state.seed = rng.getSeed();
+}
+
+// =========================================================================
+// 2. 契約更改・戦力外通告
+// =========================================================================
+
+export function negotiatePlayerContract(
+  state: GameState,
+  playerId: string,
+  offerSalary: number,
+): { ok: boolean; agreed: boolean; message: string } {
+  const off = ensureOffseasonState(state);
+  const entry = off.contracts[playerId];
+  const player = state.players[playerId];
+  if (!entry || !player || player.teamId !== state.userTeamId) {
+    return { ok: false, agreed: false, message: '対象選手が見つかりません' };
+  }
+  const roundedOffer = Math.max(500, Math.round(offerSalary / 50) * 50);
+  const ratio = roundedOffer / Math.max(500, entry.demandedSalary);
+
+  // 要求の92%以上なら即合意、80〜91%は確率合意、80%未満は保留（再交渉必要）
+  const rng = new PRNG(state.seed);
+  const agreed = ratio >= 0.92 ? true : ratio >= 0.8 ? rng.chance((ratio - 0.72) * 4.5) : false;
+  state.seed = rng.getSeed();
+
+  if (!agreed) {
+    return {
+      ok: true,
+      agreed: false,
+      message: `${player.name}は提示額（${formatMoney(roundedOffer)}）を保留しました。もう少し上乗せが必要です。`,
+    };
+  }
+
+  player.salary = roundedOffer;
+  entry.resolved = true;
+  entry.decision = 'RENEWED';
+  entry.agreedSalary = roundedOffer;
+
+  if (Object.values(off.contracts).every((c) => c.resolved)) {
+    off.contractsCompleted = true;
+  }
+
+  return {
+    ok: true,
+    agreed: true,
+    message: `${player.name}と年俸 ${formatMoney(roundedOffer)} で契約更改しました！`,
+  };
+}
+
+export function releaseUserPlayer(
+  state: GameState,
+  playerId: string,
+): { ok: boolean; message: string } {
+  const off = ensureOffseasonState(state);
+  const player = state.players[playerId];
+  if (!player || player.teamId !== state.userTeamId) {
+    return { ok: false, message: '自球団の選手ではありません' };
+  }
+  const teamRoster = getTeamPlayers(state.userTeamId, state.players);
+  if (teamRoster.length <= 36) {
+    return { ok: false, message: '支配下選手数が最低ライン（36名）のためこれ以上放出できません' };
+  }
+
+  const team = state.teams[state.userTeamId];
+  player.teamId = null;
+  player.rosterStatus = 'NI_GUN';
+  team.rotation = team.rotation.filter((id) => id !== playerId);
+  if (team.relieverRoles.closerId === playerId) team.relieverRoles.closerId = null;
+  team.relieverRoles.setupIds = team.relieverRoles.setupIds.filter((id) => id !== playerId);
+  team.relieverRoles.middleIds = team.relieverRoles.middleIds.filter((id) => id !== playerId);
+
+  if (off.contracts[playerId]) {
+    off.contracts[playerId].resolved = true;
+    off.contracts[playerId].decision = 'RELEASED';
+  }
+  if (!off.freeAgentPoolIds.includes(playerId)) {
+    off.freeAgentPoolIds.unshift(playerId);
+  }
+  if (Object.values(off.contracts).every((c) => c.resolved)) {
+    off.contractsCompleted = true;
+  }
+
+  return {
+    ok: true,
+    message: `${player.name}へ戦力外通告を行いました（自由契約市場へ移動）`,
+  };
+}
+
+export function renewAllRemainingContracts(state: GameState): number {
+  const off = ensureOffseasonState(state);
+  let count = 0;
+  for (const entry of Object.values(off.contracts)) {
+    if (entry.resolved) continue;
+    const p = state.players[entry.playerId];
+    if (!p || p.teamId !== state.userTeamId) {
+      entry.resolved = true;
+      continue;
+    }
+    p.salary = entry.demandedSalary;
+    entry.resolved = true;
+    entry.decision = 'RENEWED';
+    entry.agreedSalary = entry.demandedSalary;
+    count += 1;
+  }
+  off.contractsCompleted = true;
+  return count;
+}
+
+// =========================================================================
+// 3. FA交渉 ＆ 自由契約獲得
+// =========================================================================
+
+export function negotiateFaSigning(
+  state: GameState,
+  playerId: string,
+  offerSalary: number,
+): { ok: boolean; signed: boolean; message: string } {
+  const off = ensureOffseasonState(state);
+  const team = state.teams[state.userTeamId];
+  if (isInDeficitPenalty(team)) {
+    return { ok: false, signed: false, message: '赤字経営ペナルティ中のためFA補強はできません' };
+  }
+  const entry = off.faMarket.find((f) => f.playerId === playerId);
+  const player = state.players[playerId];
+  if (!entry || !player || entry.signedByTeamId) {
+    return { ok: false, signed: false, message: '既に契約済み、または無効なFA選手です' };
+  }
+
+  const totalInitialCost = offerSalary + entry.compensationFee;
+  if (team.finance.funds < totalInitialCost) {
+    return {
+      ok: false,
+      signed: false,
+      message: `資金が不足しています（初年度年俸＋補償金：${formatMoney(totalInitialCost)}）`,
+    };
+  }
+
+  const rng = new PRNG(state.seed);
+  const ratio = offerSalary / Math.max(1000, entry.demandedSalary);
+  const fanBonus = (team.finance.fanCount - 30) * 0.005;
+  const acceptProb = clamp((ratio - 0.85) * 2.4 + fanBonus, 0.1, 0.96);
+  const won = rng.chance(acceptProb);
+
+  if (won) {
+    const oldTeam = state.teams[entry.fromTeamId];
+    if (oldTeam && entry.compensationFee > 0) {
+      oldTeam.finance.funds += entry.compensationFee;
+    }
+    team.finance.funds -= totalInitialCost;
+    team.finance.yearlyExpense.acquisitions += totalInitialCost;
+
+    player.teamId = state.userTeamId;
+    player.salary = offerSalary;
+    player.rosterStatus = 'NI_GUN';
+    player.uniformNumber = assignFreeUniformNumber(state.userTeamId, state.players, rng);
+    entry.signedByTeamId = state.userTeamId;
+
+    // 元球団のローテ・役割から除外
+    if (oldTeam) {
+      oldTeam.rotation = oldTeam.rotation.filter((id) => id !== playerId);
+      if (oldTeam.relieverRoles.closerId === playerId) oldTeam.relieverRoles.closerId = null;
+      oldTeam.relieverRoles.setupIds = oldTeam.relieverRoles.setupIds.filter((id) => id !== playerId);
+      oldTeam.relieverRoles.middleIds = oldTeam.relieverRoles.middleIds.filter((id) => id !== playerId);
+    }
+
+    state.seed = rng.getSeed();
+    return {
+      ok: true,
+      signed: true,
+      message: `【FA獲得成功！】${player.name}（${formatMoney(offerSalary)}）の入団が決定しました！`,
+    };
+  }
+
+  // 失敗：元球団残留または他球団へ移籍
+  const rivalIds = Object.keys(state.teams).filter((id) => id !== state.userTeamId);
+  const destId = rng.chance(0.55) ? entry.fromTeamId : rng.pick(rivalIds);
+  entry.signedByTeamId = destId;
+  player.teamId = destId;
+  state.seed = rng.getSeed();
+  return {
+    ok: true,
+    signed: false,
+    message: `交渉決裂…${player.name}は${state.teams[destId].name}と契約しました。`,
+  };
+}
+
+export function signFreeAgentPlayer(
+  state: GameState,
+  playerId: string,
+): { ok: boolean; message: string } {
+  const off = ensureOffseasonState(state);
+  const player = state.players[playerId];
+  if (!player || player.teamId !== null || !off.freeAgentPoolIds.includes(playerId)) {
+    return { ok: false, message: '獲得可能な自由契約選手ではありません' };
+  }
+  const team = state.teams[state.userTeamId];
+  const cost = Math.max(500, Math.min(player.salary, 1500));
+  if (team.finance.funds < cost) {
+    return { ok: false, message: `資金が不足しています（必要額：${formatMoney(cost)}）` };
+  }
+
+  const rng = new PRNG(state.seed);
+  team.finance.funds -= cost;
+  team.finance.yearlyExpense.acquisitions += cost;
+  player.teamId = state.userTeamId;
+  player.salary = cost;
+  player.rosterStatus = 'NI_GUN';
+  player.uniformNumber = assignFreeUniformNumber(state.userTeamId, state.players, rng);
+  off.freeAgentPoolIds = off.freeAgentPoolIds.filter((id) => id !== playerId);
+  state.seed = rng.getSeed();
+
+  return {
+    ok: true,
+    message: `自由契約の${player.name}を年俸 ${formatMoney(cost)} で獲得しました！`,
+  };
+}
+
+// =========================================================================
+// 4. トレード交渉（シーズン中・オフシーズン両対応）
+// =========================================================================
+
+/** トレード査定用の選手価値スコア */
+export function evaluateTradeValue(player: Player): number {
+  const ovr = calcPlayerOverall(player);
+  const phase = getPlayerGrowthPhase(player).phase;
+  const phaseMult =
+    phase === 'PRE_GROWTH'
+      ? 1.18
+      : phase === 'GROWTH'
+        ? 1.24
+        : phase === 'PEAK'
+          ? 1.05
+          : phase === 'DECLINE_EARLY'
+            ? 0.72
+            : 0.45;
+  const ageFactor = clamp(1.25 - Math.max(0, player.age - 22) * 0.032, 0.45, 1.28);
+  const potBonus = (player.potential - 60) * 0.45;
+  const posBonus = player.primaryPosition === 'C' || player.primaryPosition === 'SS' ? 6 : 0;
+  return Math.max(10, Math.round((ovr * phaseMult * ageFactor + potBonus + posBonus) * 10) / 10);
+}
+
+/** トレード成立見込みの判定（UI表示＆実行共通） */
+export function assessTradeProposal(
+  offerPlayers: Player[],
+  targetPlayer: Player,
+): {
+  offerScore: number;
+  targetScore: number;
+  ratio: number;
+  verdict: 'LIKELY' | 'FAIR' | 'TOUGH' | 'REJECT';
+  label: string;
+} {
+  const offerScore = offerPlayers.reduce((sum, p) => sum + evaluateTradeValue(p), 0);
+  const targetScore = evaluateTradeValue(targetPlayer);
+  // 2対1トレードは若干ディスカウント（スター1人と控え2人の不自然な成立を防止）
+  const effectiveOffer = offerPlayers.length >= 2 ? offerScore * 0.86 : offerScore;
+  const ratio = targetScore > 0 ? effectiveOffer / targetScore : 0;
+
+  if (ratio >= 1.08) {
+    return { offerScore, targetScore, ratio, verdict: 'LIKELY', label: '◎ 成立濃厚' };
+  }
+  if (ratio >= 0.94) {
+    return { offerScore, targetScore, ratio, verdict: 'FAIR', label: '○ 交渉可能' };
+  }
+  if (ratio >= 0.8) {
+    return { offerScore, targetScore, ratio, verdict: 'TOUGH', label: '△ 相手は難色' };
+  }
+  return { offerScore, targetScore, ratio, verdict: 'REJECT', label: '× 釣り合い不足' };
+}
+
+export function executeTradeProposal(
+  state: GameState,
+  offerPlayerIds: string[],
+  targetTeamId: string,
+  targetPlayerId: string,
+): { ok: boolean; accepted: boolean; message: string } {
+  if (offerPlayerIds.length === 0 || offerPlayerIds.length > 2) {
+    return { ok: false, accepted: false, message: '放出選手は1〜2名選択してください' };
+  }
+  const targetPlayer = state.players[targetPlayerId];
+  if (!targetPlayer || targetPlayer.teamId !== targetTeamId || targetTeamId === state.userTeamId) {
+    return { ok: false, accepted: false, message: '獲得対象選手が無効です' };
+  }
+  const offerPlayers = offerPlayerIds
+    .map((id) => state.players[id])
+    .filter((p): p is Player => Boolean(p && p.teamId === state.userTeamId && !p.isRetired));
+  if (offerPlayers.length !== offerPlayerIds.length) {
+    return { ok: false, accepted: false, message: '自球団の選手を選択してください' };
+  }
+
+  const assessment = assessTradeProposal(offerPlayers, targetPlayer);
+  const rng = new PRNG(state.seed);
+  const acceptProb =
+    assessment.verdict === 'LIKELY'
+      ? 0.95
+      : assessment.verdict === 'FAIR'
+        ? 0.65
+        : assessment.verdict === 'TOUGH'
+          ? 0.2
+          : 0.0;
+  const accepted = rng.chance(acceptProb);
+
+  if (!accepted) {
+    state.seed = rng.getSeed();
+    return {
+      ok: true,
+      accepted: false,
+      message: `${state.teams[targetTeamId].name}からトレードを断られました（評価：${assessment.label}）`,
+    };
+  }
+
+  // トレード成立！所属・背番号・1軍枠を安全に移行
+  const userTeam = state.teams[state.userTeamId];
+  const oppTeam = state.teams[targetTeamId];
+
+  const cleanFromTeam = (teamId: string, pid: string) => {
+    const t = state.teams[teamId];
+    t.rotation = t.rotation.filter((id) => id !== pid);
+    if (t.relieverRoles.closerId === pid) t.relieverRoles.closerId = null;
+    t.relieverRoles.setupIds = t.relieverRoles.setupIds.filter((id) => id !== pid);
+    t.relieverRoles.middleIds = t.relieverRoles.middleIds.filter((id) => id !== pid);
+  };
+
+  for (const op of offerPlayers) {
+    cleanFromTeam(state.userTeamId, op.id);
+    op.teamId = targetTeamId;
+    op.rosterStatus = 'NI_GUN';
+    op.uniformNumber = assignFreeUniformNumber(targetTeamId, state.players, rng);
+  }
+
+  cleanFromTeam(targetTeamId, targetPlayer.id);
+  targetPlayer.teamId = state.userTeamId;
+  targetPlayer.rosterStatus = 'NI_GUN';
+  targetPlayer.uniformNumber = assignFreeUniformNumber(state.userTeamId, state.players, rng);
+
+  // 相手球団は再編成
+  autoManageTeamRoster(oppTeam, state.players);
+  state.seed = rng.getSeed();
+
+  const offerNames = offerPlayers.map((p) => p.name).join('・');
+  return {
+    ok: true,
+    accepted: true,
+    message: `【トレード成立！】${userTeam.shortName}（${offerNames}）⇄ ${oppTeam.shortName}（${targetPlayer.name}）`,
+  };
+}
+
+// =========================================================================
+// 5. 助っ人外国人獲得 ＆ 現地視察リスト更新
+// =========================================================================
+
+export const FOREIGN_SCOUT_REFRESH_COST = 2000; // 2,000万円
+
+export function signForeignCandidate(
+  state: GameState,
+  candidateId: string,
+): { ok: boolean; message: string } {
+  const off = ensureOffseasonState(state);
+  const team = state.teams[state.userTeamId];
+  if (isInDeficitPenalty(team)) {
+    return { ok: false, message: '赤字経営ペナルティ中のため助っ人外国人は獲得できません' };
+  }
+  const cand = off.foreignCandidates.find((c) => c.id === candidateId);
+  if (!cand || cand.signed) {
+    return { ok: false, message: '既に獲得済み、または無効な候補です' };
+  }
+  if (team.finance.funds < cand.signingFee) {
+    return { ok: false, message: `資金が不足しています（必要額：${formatMoney(cand.signingFee)}）` };
+  }
+
+  const rng = new PRNG(state.seed);
+  team.finance.funds -= cand.signingFee;
+  team.finance.yearlyExpense.acquisitions += cand.signingFee;
+  cand.signed = true;
+
+  const newPlayer: Player = structuredClone(cand.player);
+  newPlayer.teamId = state.userTeamId;
+  newPlayer.rosterStatus = 'NI_GUN';
+  newPlayer.uniformNumber = assignFreeUniformNumber(state.userTeamId, state.players, rng);
+  state.players[newPlayer.id] = newPlayer;
+  state.seed = rng.getSeed();
+
+  return {
+    ok: true,
+    message: `【助っ人入団！】${newPlayer.name}（${formatMoney(cand.signingFee)}）を獲得しました！編成の1・2軍から昇格できます。`,
+  };
+}
+
+export function refreshForeignCandidates(state: GameState): { ok: boolean; message: string } {
+  const off = ensureOffseasonState(state);
+  const team = state.teams[state.userTeamId];
+  if (team.finance.funds < FOREIGN_SCOUT_REFRESH_COST) {
+    return { ok: false, message: `現地視察費（${formatMoney(FOREIGN_SCOUT_REFRESH_COST)}）が不足しています` };
+  }
+  const rng = new PRNG(state.seed);
+  team.finance.funds -= FOREIGN_SCOUT_REFRESH_COST;
+  team.finance.yearlyExpense.acquisitions += FOREIGN_SCOUT_REFRESH_COST;
+  off.foreignCandidates = generateForeignCandidates(
+    state,
+    team.facilities.scouting,
+    rng,
+    rng.int(1, 999),
+  );
+  state.seed = rng.getSeed();
+  return { ok: true, message: '新たな助っ人外国人候補6名をリストアップしました！' };
+}

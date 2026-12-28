@@ -6,6 +6,7 @@ import { ArchivePage } from './pages/ArchivePage';
 import { FinancePage } from './pages/FinancePage';
 import { HomePage } from './pages/HomePage';
 import { MatchPage } from './pages/MatchPage';
+import { OffseasonPage } from './pages/OffseasonPage';
 import { RosterPage } from './pages/RosterPage';
 import { StandingsPage } from './pages/StandingsPage';
 import { TitlePage } from './pages/TitlePage';
@@ -63,6 +64,14 @@ export function App() {
           element={
             <RequireGame>
               <FinancePage />
+            </RequireGame>
+          }
+        />
+        <Route
+          path="/offseason"
+          element={
+            <RequireGame>
+              <OffseasonPage />
             </RequireGame>
           }
         />
