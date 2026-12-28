@@ -8,8 +8,8 @@ export type LineupPosition = Position | 'DH';
 export type ThrowHand = 'R' | 'L';
 export type BatHand = 'R' | 'L' | 'S'; // S = 両打ち
 
-/** 成長タイプ */
-export type GrowthType = 'EARLY' | 'NORMAL' | 'LATE' | 'SUPER_LATE';
+/** 成長タイプ（パワプロ準拠5段階：超早熟〜超晩成） */
+export type GrowthType = 'SUPER_EARLY' | 'EARLY' | 'NORMAL' | 'LATE' | 'SUPER_LATE';
 
 /** 個人練習方針 */
 export type TrainingFocus =
@@ -177,6 +177,8 @@ export interface Player {
   /** 指定変化球の習得・強化練習の対象球種 */
   trainingTargetPitch?: PitchCategory;
   awakened: boolean;
+  /** ウィンターリーグ参加済みフラグ（生涯1回） */
+  winterLeagueDone?: boolean;
 
   /** 年俸（万円単位） */
   salary: number;

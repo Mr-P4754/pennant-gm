@@ -58,6 +58,41 @@ export interface TeamFinance {
   targetRank: number;
 }
 
+/** コーチ役職（パワプロペナント準拠4部門） */
+export type CoachRole = 'PITCHING' | 'BATTING' | 'FIELDING' | 'FARM';
+
+/** コーチ能力ランク */
+export type CoachRank = 'S' | 'A' | 'B' | 'C' | 'D';
+
+/** 球団コーチエンティティ */
+export interface Coach {
+  id: string;
+  name: string;
+  role: CoachRole;
+  age: number;
+  yearsInTeam: number;
+  /** 育成力ランク（練習・成長効率に影響） */
+  trainingRank: CoachRank;
+  /** 分析力ランク（選手分析・育成方針ボーナスに影響） */
+  analysisRank: CoachRank;
+  /** 指導可能な特殊能力ID */
+  teachAbilityIds: string[];
+  /** 年俸（万円単位） */
+  salary: number;
+  /** 海外留学研修済みか */
+  abroadTrained?: boolean;
+}
+
+/** ウィンターリーグ派遣先ID（パワプロ2026準拠7リーグ） */
+export type WinterLeagueId =
+  | 'ASIA'
+  | 'AUSTRALIA'
+  | 'USA'
+  | 'MEXICO'
+  | 'DOMINICA'
+  | 'VENEZUELA'
+  | 'PUERTO_RICO';
+
 /** リリーフ投手役割設定 */
 export interface RelieverRoles {
   closerId: string | null;
@@ -93,6 +128,13 @@ export interface Team {
 
   facilities: FacilityLevels;
   finance: TeamFinance;
+  /** 球団コーチ陣（既存セーブは読込時に自動補完） */
+  coaches?: Coach[];
+  /** 当季ウィンターリーグ派遣済み人数（年最大4名） */
+  winterLeagueUsedCount?: number;
+  /** 過去のリーグ優勝・日本一達成フラグ（ウィンターリーグ解放条件） */
+  hasWonLeague?: boolean;
+  hasWonJapanSeries?: boolean;
 }
 
 export function createEmptyIncome(): IncomeBreakdown {

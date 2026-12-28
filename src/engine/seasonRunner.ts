@@ -11,6 +11,8 @@ import {
 } from './finance';
 import {
   applyOffseasonGrowthAndAging,
+  ensureTeamCoaches,
+  getCoachBonusForPlayer,
   processDailyConditionAndTraining,
 } from './growth';
 import { applyBoxScoreToPlayers, MatchSession } from './matchEngine';
@@ -326,6 +328,11 @@ function finalizeSeasonToOffseason(state: GameState): void {
   const userStanding = [...cu, ...pf].find((r) => r.teamId === state.userTeamId)!;
   const userTeam = state.teams[state.userTeamId];
 
+  // リーグ優勝・日本一フラグを記録（ウィンターリーグ解放条件などに活用）
+  if (state.teams[cu[0].teamId]) state.teams[cu[0].teamId].hasWonLeague = true;
+  if (state.teams[pf[0].teamId]) state.teams[pf[0].teamId].hasWonLeague = true;
+  if (state.teams[jsChampId]) state.teams[jsChampId].hasWonJapanSeries = true;
+
   state.history.push({
     year: state.year,
     cuChampionId: cu[0].teamId,
@@ -521,9 +528,10 @@ export function startNextSeason(inputState: GameState): GameState {
 
     const team = state.teams[player.teamId];
     const trainLv = team?.facilities.training ?? 1;
+    const coachBonus = getCoachBonusForPlayer(team, player);
 
-    // 成長タイプ・練習方針・練習施設Lvに応じたオフ成長/衰え
-    applyOffseasonGrowthAndAging(player, trainLv, rng);
+    // 成長タイプ・練習方針・練習施設Lv・コーチ育成力に応じたオフ成長/衰え
+    applyOffseasonGrowthAndAging(player, trainLv, rng, coachBonus.trainingMult);
     player.injuryDays = 0;
 
     // 年俸の簡易自動改定（総合力に応じて調整）
@@ -535,13 +543,19 @@ export function startNextSeason(inputState: GameState): GameState {
     player.salary = Math.round((player.salary * 0.65 + targetSalary * 0.35) / 50) * 50;
   }
 
-  // 全12球団の収支リセットと編成見直し
+  // 全12球団の収支リセット・コーチ年次更新・ウィンターリーグ枠リセットと編成見直し
   for (const team of Object.values(state.teams)) {
     const totalSalaries = getTeamPlayers(team.id, state.players).reduce(
       (sum, p) => sum + p.salary,
       0,
     );
     resetYearlyFinanceCounters(team, totalSalaries);
+    team.winterLeagueUsedCount = 0;
+    const coaches = ensureTeamCoaches(team);
+    for (const c of coaches) {
+      c.age += 1;
+      c.yearsInTeam += 1;
+    }
     if (team.id !== state.userTeamId || state.config.autoRosterForUser) {
       autoManageTeamRoster(team, state.players);
     }

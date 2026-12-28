@@ -1,12 +1,19 @@
 import type { ReactNode } from 'react';
 import type { PitchCategory, PitchEntry, Player, Position } from '../../types/player';
 import {
+  getPlayerGrowthPhase,
+  GROWTH_TYPE_LABELS,
+  type GrowthPhase,
+} from '../../engine/growth';
+import {
   getEffectivePositionFit,
+  getPitcherRoleColorGroups,
   getPlayerColorGroups,
   isOutfieldPosition,
   PITCH_LABELS,
   toRank,
   type AbilityRank,
+  type PitcherRoleColorGroup,
   type PositionColorGroup,
 } from '../../engine/rank';
 
@@ -65,17 +72,23 @@ export function getPositionPlateStyle(pos: Position | 'DH'): {
 
 /** 区分ごとのRGBAカラー定義（最大3色マルチポジション・ネームプレート用） */
 const GROUP_RGBA: Record<PositionColorGroup, { strong: string; border: string }> = {
-  P: { strong: 'rgba(244, 63, 94, 0.72)', border: 'rgba(251, 113, 133, 0.8)' }, // ピンク/赤
+  P: { strong: 'rgba(239, 92, 62, 0.78)', border: 'rgba(251, 146, 108, 0.85)' }, // 朱赤（先発ベース）
   C: { strong: 'rgba(14, 165, 233, 0.72)', border: 'rgba(56, 189, 248, 0.8)' }, // 水色
   IF: { strong: 'rgba(234, 179, 8, 0.72)', border: 'rgba(250, 204, 21, 0.8)' }, // 黄
   OF: { strong: 'rgba(16, 185, 129, 0.72)', border: 'rgba(52, 211, 153, 0.8)' }, // 緑
 };
 
+/** 投手の登板適性（先発・中継ぎ・抑え）カラー定義（パワプロ準拠・添付画像準拠） */
+const PITCHER_ROLE_RGBA: Record<PitcherRoleColorGroup, { strong: string; border: string }> = {
+  STARTER: { strong: 'rgba(239, 92, 62, 0.80)', border: 'rgba(251, 146, 108, 0.88)' }, // 先発：オレンジ寄り赤
+  RELIEVER: { strong: 'rgba(236, 72, 153, 0.76)', border: 'rgba(244, 114, 182, 0.88)' }, // 中継ぎ：ピンク
+  CLOSER: { strong: 'rgba(168, 85, 247, 0.78)', border: 'rgba(192, 132, 252, 0.88)' }, // 抑え：赤紫
+};
+
 /**
- * パワプロ風 最大3色マルチポジション・ネームプレート
- * - メイン適性のみ: 単色
- * - サブ区分1種あり: 2色セパレート（左メイン／右サブ）
- * - サブ区分2種以上あり: 3色セパレート（左メイン／中サブ1／右サブ2）
+ * パワプロ風 最大3色マルチポジション／登板適性・ネームプレート
+ * - 野手：捕(水色) / 内(黄) / 外(緑) の最大3色
+ * - 投手：先発(朱赤) / 中継ぎ(ピンク) / 抑え(赤紫) の最大3色
  */
 export function PlayerNamePlate({
   player,
@@ -90,19 +103,23 @@ export function PlayerNamePlate({
   leading?: ReactNode;
   trailing?: ReactNode;
 }) {
-  const groups = getPlayerColorGroups(player);
-  const c1 = GROUP_RGBA[groups[0]].strong;
-  const borderColor = GROUP_RGBA[groups[0]].border;
+  const palette =
+    player.primaryPosition === 'P' && player.pitcher
+      ? getPitcherRoleColorGroups(player).map((g) => PITCHER_ROLE_RGBA[g])
+      : getPlayerColorGroups(player).map((g) => GROUP_RGBA[g]);
+
+  const c1 = palette[0].strong;
+  const borderColor = palette[0].border;
 
   let backgroundImage: string;
-  if (groups.length === 1) {
-    backgroundImage = `linear-gradient(180deg, ${c1} 0%, ${c1.replace('0.72', '0.45')} 100%)`;
-  } else if (groups.length === 2) {
-    const c2 = GROUP_RGBA[groups[1]].strong;
+  if (palette.length === 1) {
+    backgroundImage = `linear-gradient(180deg, ${c1} 0%, ${c1.replace(/0\.\d+\)$/, '0.46)')} 100%)`;
+  } else if (palette.length === 2) {
+    const c2 = palette[1].strong;
     backgroundImage = `linear-gradient(102deg, ${c1} 0% 48%, ${c2} 52% 100%)`;
   } else {
-    const c2 = GROUP_RGBA[groups[1]].strong;
-    const c3 = GROUP_RGBA[groups[2]].strong;
+    const c2 = palette[1].strong;
+    const c3 = palette[2].strong;
     backgroundImage = `linear-gradient(102deg, ${c1} 0% 32%, ${c2} 34% 66%, ${c3} 68% 100%)`;
   }
 
@@ -118,6 +135,58 @@ export function PlayerNamePlate({
         </span>
       </span>
       {trailing}
+    </span>
+  );
+}
+
+/** 成長フェーズごとの配色スタイル */
+const GROWTH_PHASE_STYLES: Record<GrowthPhase, string> = {
+  PRE_GROWTH: 'border-sky-400/60 bg-sky-500/20 text-sky-200',
+  GROWTH: 'border-emerald-400/70 bg-emerald-500/25 text-emerald-200',
+  PEAK: 'border-amber-400/70 bg-amber-500/25 text-amber-200',
+  DECLINE_EARLY: 'border-orange-400/65 bg-orange-500/20 text-orange-200',
+  DECLINE_LATE: 'border-rose-500/70 bg-rose-500/25 text-rose-200',
+};
+
+/** パワプロペナント風：成長フェーズ（成長期前・成長期・全盛期・衰退期）＆成長タイプ＆練習効率矢印 */
+export function GrowthPhaseBadge({
+  player,
+  showType = true,
+  showArrows = false,
+  compact = false,
+}: {
+  player: Pick<Player, 'age' | 'growthType'>;
+  showType?: boolean;
+  showArrows?: boolean;
+  compact?: boolean;
+}) {
+  const info = getPlayerGrowthPhase(player);
+  const typeLabel = GROWTH_TYPE_LABELS[player.growthType] ?? '普通';
+  const styleCls = GROWTH_PHASE_STYLES[info.phase];
+  const arrowStr = '▲'.repeat(info.efficiencyLevel);
+
+  return (
+    <span
+      title={`${info.label}（${typeLabel}・全盛期目安:${info.peakRangeLabel}） ${info.advice}`}
+      className={`inline-flex items-center gap-1 rounded border font-black tabular-nums ${styleCls} ${
+        compact ? 'px-1 py-0 text-[9px] leading-tight' : 'px-1.5 py-0.5 text-[10px]'
+      }`}
+    >
+      <span>{info.label}</span>
+      {showType && <span className="opacity-85">({typeLabel})</span>}
+      {showArrows && (
+        <span
+          className={
+            info.efficiencyLevel >= 4
+              ? 'text-emerald-300'
+              : info.efficiencyLevel >= 2
+                ? 'text-sky-300'
+                : 'text-slate-400'
+          }
+        >
+          {arrowStr}
+        </span>
+      )}
     </span>
   );
 }
@@ -443,7 +512,7 @@ export function FieldingPositionMap({
   );
 }
 
-/** パワプロ風の6方向変化球チャート SVG（ラベル重なり防止・ゲージ真上配置） */
+/** パワプロ風の6方向変化球チャート SVG（同一方向2球種時は2列平行バー＋2球種ラベル両方表示） */
 export function PitchArsenalChart({
   pitches,
   throwHand,
@@ -453,18 +522,17 @@ export function PitchArsenalChart({
   throwHand: 'R' | 'L';
   compact?: boolean;
 }) {
-  const dirMap = new Map<PitchDir, { level: number; labels: string[] }>();
+  const dirMap = new Map<PitchDir, Array<{ label: string; level: number }>>();
   for (const entry of pitches) {
     const dir = getPitchDirection(entry.type, throwHand);
-    const prev = dirMap.get(dir);
-    if (!prev) {
-      dirMap.set(dir, { level: entry.level, labels: [PITCH_LABELS[entry.type]] });
-    } else {
-      dirMap.set(dir, {
-        level: Math.max(prev.level, entry.level),
-        labels: [...prev.labels, PITCH_LABELS[entry.type]],
-      });
-    }
+    const list = dirMap.get(dir) ?? [];
+    list.push({ label: PITCH_LABELS[entry.type], level: entry.level });
+    dirMap.set(dir, list);
+  }
+  // 同一方向は変化量降順（最大2球種を2列表示）
+  for (const [k, list] of dirMap.entries()) {
+    list.sort((a, b) => b.level - a.level);
+    dirMap.set(k, list.slice(0, 2));
   }
 
   const cx = 130;
@@ -475,20 +543,103 @@ export function PitchArsenalChart({
     angleDeg: number;
     labelX: number;
     labelY: number;
+    secondLabelX: number;
+    secondLabelY: number;
     anchor: 'start' | 'middle' | 'end';
   }> = [
-    // 左右方向は本家パワプロ同様にゲージ真上へ配置して見切れ・重なりを完全防止
-    { key: 'LEFT', angleDeg: 180, labelX: 14, labelY: 36, anchor: 'start' },
-    { key: 'DOWN_LEFT', angleDeg: 135, labelX: 16, labelY: 120, anchor: 'start' },
-    { key: 'DOWN', angleDeg: 90, labelX: cx, labelY: 141, anchor: 'middle' },
-    { key: 'DOWN_RIGHT', angleDeg: 45, labelX: 244, labelY: 120, anchor: 'end' },
-    { key: 'RIGHT', angleDeg: 0, labelX: 246, labelY: 36, anchor: 'end' },
+    // 左右方向は1球種目をバー真上、2球種目（同一方向2球種時）をバー真下へ配置
+    {
+      key: 'LEFT',
+      angleDeg: 180,
+      labelX: 12,
+      labelY: 35,
+      secondLabelX: 12,
+      secondLabelY: 75,
+      anchor: 'start',
+    },
+    {
+      key: 'DOWN_LEFT',
+      angleDeg: 135,
+      labelX: 12,
+      labelY: 118,
+      secondLabelX: 12,
+      secondLabelY: 130,
+      anchor: 'start',
+    },
+    {
+      key: 'DOWN',
+      angleDeg: 90,
+      labelX: cx,
+      labelY: 137,
+      secondLabelX: cx,
+      secondLabelY: 148,
+      anchor: 'middle',
+    },
+    {
+      key: 'DOWN_RIGHT',
+      angleDeg: 45,
+      labelX: 248,
+      labelY: 118,
+      secondLabelX: 248,
+      secondLabelY: 130,
+      anchor: 'end',
+    },
+    {
+      key: 'RIGHT',
+      angleDeg: 0,
+      labelX: 248,
+      labelY: 35,
+      secondLabelX: 248,
+      secondLabelY: 75,
+      anchor: 'end',
+    },
   ];
+
+  const renderBarRow = (
+    dirKey: string,
+    angleDeg: number,
+    rad: number,
+    lv: number,
+    perpOffset: number,
+    segW: number,
+    segH: number,
+  ) => {
+    const nx = -Math.sin(rad) * perpOffset;
+    const ny = Math.cos(rad) * perpOffset;
+    return Array.from({ length: 7 }, (_, i) => {
+      const seg = i + 1;
+      const dist = 20 + i * 7.8;
+      const sx = cx + Math.cos(rad) * dist + nx;
+      const sy = cy + Math.sin(rad) * dist + ny;
+      const active = seg <= lv;
+      const segColor = !active
+        ? '#1e293b'
+        : seg >= 6
+          ? '#f43f5e'
+          : seg >= 4
+            ? '#f59e0b'
+            : '#38bdf8';
+      return (
+        <rect
+          key={`${dirKey}_${perpOffset}_${seg}`}
+          x={sx - segW / 2}
+          y={sy - segH / 2}
+          width={segW}
+          height={segH}
+          rx="1.3"
+          transform={`rotate(${angleDeg} ${sx} ${sy})`}
+          fill={segColor}
+          stroke={active ? '#f8fafc' : '#334155'}
+          strokeWidth={active ? '0.55' : '0.7'}
+        />
+      );
+    });
+  };
 
   return (
     <div className="w-full">
       <svg
-        viewBox="0 0 260 148"
+        viewBox="0 0 260 154"
         className={`mx-auto w-full select-none ${compact ? 'max-w-[195px]' : 'max-w-[250px]'}`}
       >
         {/* ストレート（変化球の1メモリと同じ小さい正方形1つのみ） */}
@@ -511,52 +662,42 @@ export function PitchArsenalChart({
           strokeWidth="0.6"
         />
 
-        {/* 5方向ゲージ */}
+        {/* 5方向ゲージ（同一方向2球種時はパワプロ式に2列平行バー表示） */}
         {dirs.map((d) => {
-          const info = dirMap.get(d.key);
-          const lv = info?.level ?? 0;
+          const entries = dirMap.get(d.key) ?? [];
           const rad = (d.angleDeg * Math.PI) / 180;
+          const isDual = entries.length >= 2;
 
           return (
             <g key={d.key}>
-              {Array.from({ length: 7 }, (_, i) => {
-                const seg = i + 1;
-                const dist = 20 + i * 7.8;
-                const sx = cx + Math.cos(rad) * dist;
-                const sy = cy + Math.sin(rad) * dist;
-                const active = seg <= lv;
-                const segColor = !active
-                  ? '#1e293b'
-                  : seg >= 6
-                    ? '#f43f5e'
-                    : seg >= 4
-                      ? '#f59e0b'
-                      : '#38bdf8';
-                return (
-                  <rect
-                    key={seg}
-                    x={sx - 3.3}
-                    y={sy - 3.3}
-                    width="6.6"
-                    height="6.6"
-                    rx="1.5"
-                    transform={`rotate(${d.angleDeg} ${sx} ${sy})`}
-                    fill={segColor}
-                    stroke={active ? '#f8fafc' : '#334155'}
-                    strokeWidth={active ? '0.6' : '0.8'}
-                  />
-                );
-              })}
+              {isDual ? (
+                <>
+                  {/* 2列平行バー：1球種目(-3.3px) / 2球種目(+3.3px) */}
+                  {renderBarRow(d.key, d.angleDeg, rad, entries[0].level, -3.3, 6.2, 5.2)}
+                  {renderBarRow(d.key, d.angleDeg, rad, entries[1].level, 3.3, 6.2, 5.2)}
+                </>
+              ) : (
+                renderBarRow(d.key, d.angleDeg, rad, entries[0]?.level ?? 0, 0, 6.6, 6.6)
+              )}
 
-              {info && (
+              {entries[0] && (
                 <text
                   x={d.labelX}
                   y={d.labelY}
                   textAnchor={d.anchor}
-                  className="fill-sky-200 text-[10px] font-bold"
+                  className="fill-sky-200 text-[9.5px] font-bold"
                 >
-                  {info.labels[0]}
-                  {info.labels.length > 1 ? '+' : ''} {info.level}
+                  {entries[0].label} {entries[0].level}
+                </text>
+              )}
+              {entries[1] && (
+                <text
+                  x={d.secondLabelX}
+                  y={d.secondLabelY}
+                  textAnchor={d.anchor}
+                  className="fill-amber-200 text-[9.5px] font-bold"
+                >
+                  {entries[1].label} {entries[1].level}
                 </text>
               )}
             </g>

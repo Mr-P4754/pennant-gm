@@ -23,6 +23,7 @@ import {
   type Team,
 } from '../types/team';
 import { autoManageTeamRoster } from './aiManager';
+import { generateInitialCoaches } from './growth';
 import { clamp, PRNG } from './prng';
 import { calcPlayerOverall } from './rank';
 import { generateRegularSeasonSchedule } from './schedule';
@@ -37,7 +38,17 @@ const PITCH_CATEGORIES: PitchCategory[] = [
   'SCHUT',
 ];
 
-const GROWTH_TYPES: GrowthType[] = ['EARLY', 'NORMAL', 'NORMAL', 'LATE', 'SUPER_LATE'];
+const GROWTH_TYPES: GrowthType[] = [
+  'SUPER_EARLY',
+  'EARLY',
+  'EARLY',
+  'NORMAL',
+  'NORMAL',
+  'NORMAL',
+  'LATE',
+  'LATE',
+  'SUPER_LATE',
+];
 
 type PlayerTier = 'STAR' | 'REGULAR' | 'BACKUP' | 'PROSPECT';
 
@@ -530,6 +541,10 @@ export function createNewGameState(
         ownerSatisfaction: 65,
         targetRank,
       },
+      coaches: generateInitialCoaches(master.id, rng),
+      winterLeagueUsedCount: 0,
+      hasWonLeague: false,
+      hasWonJapanSeries: false,
     };
   }
 

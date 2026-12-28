@@ -1,3 +1,5 @@
+import { SPECIAL_ABILITIES, SPECIAL_ABILITY_MAP } from '../data/abilities';
+import { JP_FIRST_NAMES, JP_LAST_NAMES } from '../data/names';
 import type { GameState, NewsItem } from '../types/game';
 import type {
   GrowthType,
@@ -7,8 +9,16 @@ import type {
   TrainingFocus,
   TrainingTargetPosition,
 } from '../types/player';
+import type {
+  Coach,
+  CoachRank,
+  CoachRole,
+  FacilityLevels,
+  Team,
+  WinterLeagueId,
+} from '../types/team';
 import { clamp, PRNG } from './prng';
-import { getEffectivePositionFit, PITCH_LABELS, POSITION_LABELS } from './rank';
+import { calcPlayerOverall, getEffectivePositionFit, PITCH_LABELS, POSITION_LABELS } from './rank';
 
 /** 練習方針の日本語ラベル */
 export const TRAINING_FOCUS_LABELS: Record<TrainingFocus, string> = {
@@ -46,29 +56,643 @@ export const ALL_TRAINING_POSITIONS: Array<{ id: TrainingTargetPosition; label: 
   { id: 'OF', label: '外野' },
 ];
 
-/** 成長タイプ別のピーク年齢と成長・衰えカーブ係数 */
-function getAgeCurveDelta(age: number, growthType: GrowthType, rng: PRNG): number {
-  const peakStart: Record<GrowthType, number> = {
-    EARLY: 22,
-    NORMAL: 25,
-    LATE: 28,
-    SUPER_LATE: 30,
-  };
-  const declineStart: Record<GrowthType, number> = {
-    EARLY: 29,
-    NORMAL: 32,
-    LATE: 34,
-    SUPER_LATE: 36,
-  };
+/** 成長タイプの日本語ラベル（パワプロ準拠5段階） */
+export const GROWTH_TYPE_LABELS: Record<GrowthType, string> = {
+  SUPER_EARLY: '超早熟',
+  EARLY: '早熟',
+  NORMAL: '普通',
+  LATE: '晩成',
+  SUPER_LATE: '超晩成',
+};
 
-  if (age < peakStart[growthType]) {
-    return rng.int(2, 5);
+/** パワプロペナント準拠の成長フェーズ */
+export type GrowthPhase =
+  | 'PRE_GROWTH'
+  | 'GROWTH'
+  | 'PEAK'
+  | 'DECLINE_EARLY'
+  | 'DECLINE_LATE';
+
+export interface GrowthPhaseInfo {
+  phase: GrowthPhase;
+  label: string;
+  shortLabel: string;
+  /** 練習効率レベル（1〜5、パワプロの練習矢印本数に対応） */
+  efficiencyLevel: 1 | 2 | 3 | 4 | 5;
+  peakRangeLabel: string;
+  advice: string;
+}
+
+/** 成長タイプ別の年齢節目（パワプロ実測ガイド準拠） */
+const GROWTH_AGE_TABLE: Record<
+  GrowthType,
+  { growthStart: number; peakStart: number; declineStart: number; steepDeclineStart: number }
+> = {
+  SUPER_EARLY: { growthStart: 18, peakStart: 23, declineStart: 26, steepDeclineStart: 29 },
+  EARLY: { growthStart: 18, peakStart: 26, declineStart: 29, steepDeclineStart: 32 },
+  NORMAL: { growthStart: 19, peakStart: 29, declineStart: 32, steepDeclineStart: 35 },
+  LATE: { growthStart: 21, peakStart: 33, declineStart: 36, steepDeclineStart: 39 },
+  SUPER_LATE: { growthStart: 22, peakStart: 36, declineStart: 39, steepDeclineStart: 42 },
+};
+
+/** 選手の現在の成長フェーズ（成長期前・成長期・全盛期・衰退期）と練習効率を判定する */
+export function getPlayerGrowthPhase(player: Pick<Player, 'age' | 'growthType'>): GrowthPhaseInfo {
+  const gt: GrowthType = GROWTH_AGE_TABLE[player.growthType] ? player.growthType : 'NORMAL';
+  const t = GROWTH_AGE_TABLE[gt];
+  const peakRangeLabel = `${t.peakStart}〜${t.declineStart - 1}歳`;
+
+  if (player.age < t.growthStart) {
+    return {
+      phase: 'PRE_GROWTH',
+      label: '成長期前',
+      shortLabel: '前',
+      efficiencyLevel: 2,
+      peakRangeLabel,
+      advice: '基礎の伸びは緩やか。サブポジ・新球種習得など土台づくりがおすすめ',
+    };
   }
-  if (age < declineStart[growthType]) {
-    return rng.int(0, 2);
+  if (player.age < t.peakStart) {
+    return {
+      phase: 'GROWTH',
+      label: '成長期',
+      shortLabel: '伸',
+      efficiencyLevel: 5,
+      peakRangeLabel,
+      advice: '最も能力が伸びる黄金期！基礎特訓やウィンターリーグで一気に育成',
+    };
   }
-  const yearsPast = age - declineStart[growthType];
-  return -rng.int(1 + Math.floor(yearsPast / 2), 3 + Math.floor(yearsPast / 2));
+  if (player.age < t.declineStart) {
+    return {
+      phase: 'PEAK',
+      label: '全盛期',
+      shortLabel: '盛',
+      efficiencyLevel: 1,
+      peakRangeLabel,
+      advice: '能力ピーク期。1軍主力としてフル稼働させる時期',
+    };
+  }
+  if (player.age < t.steepDeclineStart) {
+    return {
+      phase: 'DECLINE_EARLY',
+      label: '衰退期(前)',
+      shortLabel: '衰',
+      efficiencyLevel: 1,
+      peakRangeLabel,
+      advice: '身体能力から緩やかに低下開始。次世代の育成準備を',
+    };
+  }
+  return {
+    phase: 'DECLINE_LATE',
+    label: '衰退期(後)',
+    shortLabel: '衰',
+    efficiencyLevel: 1,
+    peakRangeLabel,
+    advice: '全体的に能力低下が進行中。世代交代・ベテラン起用を検討',
+  };
+}
+
+/** 成長フェーズに応じた年次成長・衰えデルタ */
+function getAgeCurveDelta(age: number, growthType: GrowthType, rng: PRNG): number {
+  const { phase } = getPlayerGrowthPhase({ age, growthType });
+  switch (phase) {
+    case 'PRE_GROWTH':
+      return rng.int(1, 2);
+    case 'GROWTH':
+      return rng.int(3, 6);
+    case 'PEAK':
+      return rng.int(0, 1);
+    case 'DECLINE_EARLY':
+      return -rng.int(1, 3);
+    case 'DECLINE_LATE':
+      return -rng.int(3, 6);
+  }
+}
+
+// =========================================================================
+// コーチ陣システム（パワプロペナント準拠：育成力・分析力・指導特能・留学）
+// =========================================================================
+
+export const COACH_ROLE_LABELS: Record<CoachRole, string> = {
+  PITCHING: '投手コーチ',
+  BATTING: '打撃コーチ',
+  FIELDING: '守備走塁コーチ',
+  FARM: '二軍総合コーチ',
+};
+
+export const COACH_RANK_TRAINING_MULT: Record<CoachRank, number> = {
+  S: 1.32,
+  A: 1.2,
+  B: 1.1,
+  C: 1.0,
+  D: 0.92,
+};
+
+export const COACH_RANK_ORDER: CoachRank[] = ['D', 'C', 'B', 'A', 'S'];
+
+const PITCHER_TEACHABLE_IDS = SPECIAL_ABILITIES.filter(
+  (a) => a.target === 'PITCHER' && a.tier === 'BLUE',
+).map((a) => a.id);
+
+const BATTER_TEACHABLE_IDS = SPECIAL_ABILITIES.filter(
+  (a) => a.target === 'BATTER' && a.tier === 'BLUE',
+).map((a) => a.id);
+
+function pickTeachAbilities(role: CoachRole, rank: CoachRank, rng: PRNG): string[] {
+  const pool =
+    role === 'PITCHING'
+      ? PITCHER_TEACHABLE_IDS
+      : role === 'BATTING' || role === 'FIELDING'
+        ? BATTER_TEACHABLE_IDS
+        : [...PITCHER_TEACHABLE_IDS, ...BATTER_TEACHABLE_IDS];
+  const count = rank === 'S' ? 3 : rank === 'A' || rank === 'B' ? 2 : 1;
+  return rng.shuffle(pool).slice(0, Math.min(count, pool.length));
+}
+
+function calcCoachSalary(tRank: CoachRank, aRank: CoachRank): number {
+  const rankScore: Record<CoachRank, number> = { D: 1, C: 2, B: 3, A: 4, S: 5 };
+  const sum = rankScore[tRank] + rankScore[aRank];
+  return (1500 + sum * 650) * 1; // 万円単位（2,800万〜8,000万）
+}
+
+/** 球団の初期コーチ陣4名を生成 */
+export function generateInitialCoaches(teamId: string, rng: PRNG): Coach[] {
+  const roles: CoachRole[] = ['PITCHING', 'BATTING', 'FIELDING', 'FARM'];
+  const rankPool: CoachRank[] = ['C', 'C', 'B', 'B', 'A'];
+  return roles.map((role, idx) => {
+    const trainingRank = rng.pick(rankPool);
+    const analysisRank = rng.pick(rankPool);
+    return {
+      id: `COACH_${teamId}_${role}_${idx}_${rng.int(100, 999)}`,
+      name: `${rng.pick(JP_LAST_NAMES)} ${rng.pick(JP_FIRST_NAMES)}`,
+      role,
+      age: rng.int(40, 58),
+      yearsInTeam: rng.int(1, 5),
+      trainingRank,
+      analysisRank,
+      teachAbilityIds: pickTeachAbilities(role, trainingRank, rng),
+      salary: calcCoachSalary(trainingRank, analysisRank),
+      abroadTrained: false,
+    };
+  });
+}
+
+/** 既存セーブにコーチ配列がない場合、決定的に補完する */
+export function ensureTeamCoaches(team: Team, seedOffset = 2026): Coach[] {
+  if (team.coaches && team.coaches.length === 4) {
+    return team.coaches;
+  }
+  let hash = seedOffset;
+  for (let i = 0; i < team.id.length; i++) {
+    hash = (hash * 31 + team.id.charCodeAt(i)) >>> 0;
+  }
+  const coaches = generateInitialCoaches(team.id, new PRNG(hash || 12345));
+  team.coaches = coaches;
+  return coaches;
+}
+
+/** コーチ交代用の候補リストを生成（スカウト設備Lvが高いほど上位ランクが出やすい） */
+export function generateCoachCandidates(
+  role: CoachRole,
+  scoutingLv: number,
+  seed: number,
+  count = 4,
+): Coach[] {
+  const rng = new PRNG(seed);
+  const rankPool: CoachRank[] =
+    scoutingLv >= 4
+      ? ['B', 'B', 'A', 'A', 'S']
+      : scoutingLv >= 2
+        ? ['C', 'B', 'B', 'A', 'S']
+        : ['C', 'C', 'B', 'B', 'A'];
+
+  return Array.from({ length: count }, (_, idx) => {
+    const trainingRank = rng.pick(rankPool);
+    const analysisRank = rng.pick(rankPool);
+    return {
+      id: `CAND_${role}_${seed}_${idx}`,
+      name: `${rng.pick(JP_LAST_NAMES)} ${rng.pick(JP_FIRST_NAMES)}`,
+      role,
+      age: rng.int(38, 56),
+      yearsInTeam: 0,
+      trainingRank,
+      analysisRank,
+      teachAbilityIds: pickTeachAbilities(role, trainingRank, rng),
+      salary: calcCoachSalary(trainingRank, analysisRank),
+      abroadTrained: false,
+    };
+  });
+}
+
+/** コーチ海外留学研修（費用8,000万円：育成力または分析力ランクアップ＋指導特能1つ習得） */
+export const COACH_ABROAD_COST = 8000;
+
+export function trainCoachAbroadInTeam(
+  team: Team,
+  coachId: string,
+  rng: PRNG,
+): { ok: boolean; reason?: string; summary?: string } {
+  const coaches = ensureTeamCoaches(team);
+  const coach = coaches.find((c) => c.id === coachId);
+  if (!coach) return { ok: false, reason: '対象コーチが見つかりません' };
+  if (coach.abroadTrained) {
+    return { ok: false, reason: `${coach.name}コーチは既に海外留学研修を修了しています` };
+  }
+  if (team.finance.funds < COACH_ABROAD_COST) {
+    return { ok: false, reason: `資金が不足しています（必要額：8,000万円）` };
+  }
+
+  team.finance.funds -= COACH_ABROAD_COST;
+  team.finance.yearlyExpense.staff += COACH_ABROAD_COST;
+  coach.abroadTrained = true;
+
+  const tIdx = COACH_RANK_ORDER.indexOf(coach.trainingRank);
+  const aIdx = COACH_RANK_ORDER.indexOf(coach.analysisRank);
+  const upgrades: string[] = [];
+  if (tIdx < COACH_RANK_ORDER.length - 1) {
+    coach.trainingRank = COACH_RANK_ORDER[tIdx + 1];
+    upgrades.push(`育成力→${coach.trainingRank}`);
+  }
+  if (aIdx < COACH_RANK_ORDER.length - 1 && (tIdx >= aIdx || rng.chance(0.55))) {
+    coach.analysisRank = COACH_RANK_ORDER[aIdx + 1];
+    upgrades.push(`分析力→${coach.analysisRank}`);
+  }
+
+  const pool =
+    coach.role === 'PITCHING'
+      ? PITCHER_TEACHABLE_IDS
+      : coach.role === 'BATTING' || coach.role === 'FIELDING'
+        ? BATTER_TEACHABLE_IDS
+        : [...PITCHER_TEACHABLE_IDS, ...BATTER_TEACHABLE_IDS];
+  const unlearned = pool.filter((id) => !coach.teachAbilityIds.includes(id));
+  if (unlearned.length > 0) {
+    const newAb = rng.pick(unlearned);
+    coach.teachAbilityIds.push(newAb);
+    const abName = SPECIAL_ABILITY_MAP[newAb]?.name ?? newAb;
+    upgrades.push(`指導特能「${abName}」追加`);
+  }
+
+  return {
+    ok: true,
+    summary: `${coach.name}コーチが海外留学から帰国！（${upgrades.join('・') || '経験値向上'}）`,
+  };
+}
+
+/** 設備投資（Lv1→5）のアップグレード費用（万円） */
+export const FACILITY_UPGRADE_COSTS: Record<number, number> = {
+  1: 20000, // Lv1 -> Lv2: 2億円
+  2: 40000, // Lv2 -> Lv3: 4億円
+  3: 70000, // Lv3 -> Lv4: 7億円
+  4: 110000, // Lv4 -> Lv5: 11億円
+};
+
+export function upgradeTeamFacility(
+  team: Team,
+  key: keyof FacilityLevels,
+): { ok: boolean; reason?: string; newLevel?: number; cost?: number } {
+  const currentLv = team.facilities[key];
+  if (currentLv >= 5) {
+    return { ok: false, reason: '既に最大レベル（Lv.5）です' };
+  }
+  const cost = FACILITY_UPGRADE_COSTS[currentLv] ?? 50000;
+  if (team.finance.funds < cost) {
+    return { ok: false, reason: `資金が不足しています（必要額：${(cost / 10000).toFixed(1)}億円）` };
+  }
+  team.finance.funds -= cost;
+  team.finance.yearlyExpense.facilityInvestment += cost;
+  team.facilities[key] = currentLv + 1;
+  return { ok: true, newLevel: team.facilities[key], cost };
+}
+
+/** 選手に適用される該当コーチの育成倍率と指導可能特能を取得 */
+export function getCoachBonusForPlayer(
+  team: Team | undefined,
+  player: Player,
+): { trainingMult: number; teachAbilityIds: string[] } {
+  if (!team || !team.coaches || team.coaches.length === 0) {
+    return { trainingMult: 1.0, teachAbilityIds: [] };
+  }
+  const role: CoachRole =
+    player.rosterStatus === 'NI_GUN'
+      ? 'FARM'
+      : player.primaryPosition === 'P'
+        ? 'PITCHING'
+        : player.trainingFocus === 'FIELDING' ||
+            player.trainingFocus === 'SPEED' ||
+            player.trainingFocus === 'SUB_POSITION'
+          ? 'FIELDING'
+          : 'BATTING';
+  const mainCoach = team.coaches.find((c) => c.role === role);
+  const subCoach =
+    player.rosterStatus === 'NI_GUN'
+      ? team.coaches.find((c) => c.role === (player.primaryPosition === 'P' ? 'PITCHING' : 'BATTING'))
+      : undefined;
+
+  const multMain = mainCoach ? COACH_RANK_TRAINING_MULT[mainCoach.trainingRank] : 1.0;
+  const multSub = subCoach ? (COACH_RANK_TRAINING_MULT[subCoach.trainingRank] - 1) * 0.4 : 0;
+  const teachAbilityIds = Array.from(
+    new Set([...(mainCoach?.teachAbilityIds ?? []), ...(subCoach?.teachAbilityIds ?? [])]),
+  );
+
+  return { trainingMult: multMain + multSub, teachAbilityIds };
+}
+
+// =========================================================================
+// ウィンターリーグ派遣システム（パワプロ2026準拠：年最大4名・7リーグ）
+// =========================================================================
+
+export interface WinterLeagueDef {
+  id: WinterLeagueId;
+  name: string;
+  cost: number; // 万円単位
+  unlockHint: string;
+  effectSummary: string;
+  baseInjuryRisk: number;
+  isUnlocked: (team: Team, year: number) => boolean;
+}
+
+export const WINTER_LEAGUES: WinterLeagueDef[] = [
+  {
+    id: 'ASIA',
+    name: 'アジアリーグ',
+    cost: 5000,
+    unlockHint: '条件なし',
+    effectSummary: '基礎能力をバランスよく強化',
+    baseInjuryRisk: 0.04,
+    isUnlocked: () => true,
+  },
+  {
+    id: 'AUSTRALIA',
+    name: 'オーストラリアリーグ',
+    cost: 10000,
+    unlockHint: '条件なし',
+    effectSummary: '長所強化＋赤特（マイナス特能）消去チャンス',
+    baseInjuryRisk: 0.05,
+    isUnlocked: () => true,
+  },
+  {
+    id: 'USA',
+    name: 'アメリカリーグ',
+    cost: 18000,
+    unlockHint: 'ファン35万人以上 または 2年目以降',
+    effectSummary: '投：球速大幅UP / 野：パワー・弾道大幅UP',
+    baseInjuryRisk: 0.08,
+    isUnlocked: (team, year) => team.finance.fanCount >= 35 || year >= 2027,
+  },
+  {
+    id: 'MEXICO',
+    name: 'メキシコリーグ',
+    cost: 20000,
+    unlockHint: 'オーナー評価60以上 または 2年目以降',
+    effectSummary: '弱点補強・高安定バランス強化（ケガ率低め）',
+    baseInjuryRisk: 0.03,
+    isUnlocked: (team, year) => team.finance.ownerSatisfaction >= 60 || year >= 2027,
+  },
+  {
+    id: 'DOMINICA',
+    name: 'ドミニカリーグ',
+    cost: 22000,
+    unlockHint: 'リーグ優勝達成で解放',
+    effectSummary: '投：球速・スタミナ特大UP / 野：パワー・走力・肩力特大UP',
+    baseInjuryRisk: 0.09,
+    isUnlocked: (team) => Boolean(team.hasWonLeague),
+  },
+  {
+    id: 'VENEZUELA',
+    name: 'ベネズエラリーグ',
+    cost: 24000,
+    unlockHint: '日本一達成で解放',
+    effectSummary: '投：制球・変化球特大UP / 野：ミート・守備・捕球特大UP',
+    baseInjuryRisk: 0.08,
+    isUnlocked: (team) => Boolean(team.hasWonJapanSeries),
+  },
+  {
+    id: 'PUERTO_RICO',
+    name: 'プエルトリコリーグ',
+    cost: 25000,
+    unlockHint: 'ファン50万人以上で解放',
+    effectSummary: '総合能力特大UP＋青特（特殊能力）習得チャンス',
+    baseInjuryRisk: 0.07,
+    isUnlocked: (team) => team.finance.fanCount >= 50,
+  },
+];
+
+export const MAX_WINTER_LEAGUE_PER_YEAR = 4;
+
+/** ウィンターリーグ派遣条件チェック（パワプロ2026準拠） */
+export function checkWinterLeagueEligibility(player: Player): { eligible: boolean; reason?: string } {
+  if (player.isRetired) return { eligible: false, reason: '引退済み' };
+  if (player.isForeign) return { eligible: false, reason: '外国人選手は対象外' };
+  if (player.winterLeagueDone) return { eligible: false, reason: '参加済み（生涯1回）' };
+  if (player.injuryDays > 0) return { eligible: false, reason: 'ケガ療養中' };
+  const phase = getPlayerGrowthPhase(player).phase;
+  if (phase !== 'PRE_GROWTH' && phase !== 'GROWTH') {
+    return { eligible: false, reason: '全盛期・衰退期は派遣不可' };
+  }
+  const ovr = calcPlayerOverall(player);
+  if (ovr >= 74) {
+    return { eligible: false, reason: `既に高能力（総合${ovr}）のため対象外` };
+  }
+  return { eligible: true };
+}
+
+/** ウィンターリーグ派遣を実行し、成長結果（またはケガ中止）を反映する */
+export function dispatchPlayerToWinterLeague(
+  team: Team,
+  player: Player,
+  leagueId: WinterLeagueId,
+  year: number,
+  rng: PRNG,
+): { ok: boolean; injured?: boolean; reason?: string; summary?: string } {
+  const used = team.winterLeagueUsedCount ?? 0;
+  if (used >= MAX_WINTER_LEAGUE_PER_YEAR) {
+    return { ok: false, reason: `今年の派遣枠（最大${MAX_WINTER_LEAGUE_PER_YEAR}名）を使い切りました` };
+  }
+  const league = WINTER_LEAGUES.find((l) => l.id === leagueId);
+  if (!league) return { ok: false, reason: '無効な派遣先です' };
+  if (!league.isUnlocked(team, year)) {
+    return { ok: false, reason: `${league.name}は未解放です（条件：${league.unlockHint}）` };
+  }
+  const elig = checkWinterLeagueEligibility(player);
+  if (!elig.eligible) {
+    return { ok: false, reason: elig.reason };
+  }
+  if (team.finance.funds < league.cost) {
+    return { ok: false, reason: `資金が不足しています（必要額：${(league.cost / 10000).toFixed(2)}億円）` };
+  }
+
+  team.finance.funds -= league.cost;
+  team.finance.yearlyExpense.acquisitions += league.cost;
+  team.winterLeagueUsedCount = used + 1;
+  player.winterLeagueDone = true;
+
+  // 疲労・医療設備を考慮したケガ判定（パワプロ仕様：ケガすると効果消滅）
+  const fatiguePenalty = Math.max(0, player.fatigue - 30) * 0.0025;
+  const medReduction = 1 - (team.facilities.medical - 1) * 0.12;
+  const injuryProb = clamp((league.baseInjuryRisk + fatiguePenalty) * medReduction, 0.01, 0.25);
+
+  if (rng.chance(injuryProb)) {
+    player.injuryDays = rng.int(10, 25);
+    player.rosterStatus = 'NI_GUN';
+    return {
+      ok: true,
+      injured: true,
+      summary: `【負傷帰国】${player.name}は${league.name}中に負傷（残${player.injuryDays}日）し、育成効果を得られませんでした…`,
+    };
+  }
+
+  const gains: string[] = [];
+  const isP = player.primaryPosition === 'P' && Boolean(player.pitcher);
+
+  if (isP && player.pitcher) {
+    const p = player.pitcher;
+    const addVel = (n: number) => {
+      const before = p.velocity;
+      p.velocity = clamp(p.velocity + n, 128, 165);
+      if (p.velocity > before) gains.push(`球速+${p.velocity - before}`);
+    };
+    const addCtrl = (n: number) => {
+      const before = p.control;
+      p.control = clamp(p.control + n, 15, 99);
+      if (p.control > before) gains.push(`コン+${p.control - before}`);
+    };
+    const addStam = (n: number) => {
+      const before = p.stamina;
+      p.stamina = clamp(p.stamina + n, 18, 99);
+      if (p.stamina > before) gains.push(`スタ+${p.stamina - before}`);
+    };
+    const addBreak = (n: number) => {
+      for (let i = 0; i < n; i++) {
+        if (p.pitches.length > 0) {
+          const target = rng.pick(p.pitches);
+          if (target.level < 7) {
+            target.level += 1;
+            gains.push(`${PITCH_LABELS[target.type]}Lv${target.level}`);
+          }
+        }
+      }
+    };
+
+    switch (leagueId) {
+      case 'ASIA':
+        addVel(1);
+        addCtrl(5);
+        addStam(4);
+        break;
+      case 'AUSTRALIA':
+        addVel(2);
+        addCtrl(5);
+        addBreak(1);
+        break;
+      case 'USA':
+        addVel(rng.int(3, 4));
+        addStam(4);
+        break;
+      case 'MEXICO':
+        addVel(2);
+        addCtrl(7);
+        addStam(6);
+        addBreak(1);
+        break;
+      case 'DOMINICA':
+        addVel(rng.int(3, 5));
+        addStam(9);
+        break;
+      case 'VENEZUELA':
+        addCtrl(10);
+        addBreak(2);
+        break;
+      case 'PUERTO_RICO':
+        addVel(3);
+        addCtrl(8);
+        addStam(7);
+        addBreak(1);
+        break;
+    }
+  } else {
+    const b = player.batter;
+    const addStat = (key: keyof typeof b, label: string, n: number) => {
+      if (key === 'trajectory') return;
+      const before = b[key];
+      b[key] = clamp(b[key] + n, 15, 99);
+      if (b[key] > before) gains.push(`${label}+${b[key] - before}`);
+    };
+
+    switch (leagueId) {
+      case 'ASIA':
+        addStat('contact', 'ミ', 5);
+        addStat('power', 'パ', 4);
+        addStat('fielding', '守', 4);
+        break;
+      case 'AUSTRALIA':
+        addStat('contact', 'ミ', 5);
+        addStat('power', 'パ', 6);
+        addStat('speed', '走', 4);
+        break;
+      case 'USA':
+        addStat('power', 'パ', rng.int(9, 12));
+        if (b.trajectory < 4 && rng.chance(0.5)) {
+          b.trajectory = (b.trajectory + 1) as 1 | 2 | 3 | 4;
+          gains.push(`弾道${b.trajectory}`);
+        }
+        break;
+      case 'MEXICO':
+        addStat('contact', 'ミ', 7);
+        addStat('power', 'パ', 6);
+        addStat('speed', '走', 5);
+        addStat('fielding', '守', 6);
+        break;
+      case 'DOMINICA':
+        addStat('power', 'パ', 10);
+        addStat('speed', '走', 8);
+        addStat('arm', '肩', 8);
+        break;
+      case 'VENEZUELA':
+        addStat('contact', 'ミ', 10);
+        addStat('fielding', '守', 9);
+        addStat('catching', '捕', 8);
+        break;
+      case 'PUERTO_RICO':
+        addStat('contact', 'ミ', 8);
+        addStat('power', 'パ', 8);
+        addStat('speed', '走', 6);
+        addStat('fielding', '守', 6);
+        break;
+    }
+  }
+
+  // オーストラリア・メキシコは赤特消去チャンス
+  if (leagueId === 'AUSTRALIA' || leagueId === 'MEXICO') {
+    const redIds = player.specialAbilities.filter(
+      (id) => SPECIAL_ABILITY_MAP[id]?.tier === 'RED',
+    );
+    if (redIds.length > 0 && rng.chance(leagueId === 'AUSTRALIA' ? 0.85 : 0.45)) {
+      const removed = rng.pick(redIds);
+      player.specialAbilities = player.specialAbilities.filter((id) => id !== removed);
+      gains.push(`赤特「${SPECIAL_ABILITY_MAP[removed]?.name ?? removed}」消去`);
+    }
+  }
+
+  // プエルトリコ・ドミニカ・ベネズエラ・アメリカは青特習得チャンス
+  if (
+    leagueId === 'PUERTO_RICO' ||
+    leagueId === 'DOMINICA' ||
+    leagueId === 'VENEZUELA' ||
+    leagueId === 'USA'
+  ) {
+    const pool = isP ? PITCHER_TEACHABLE_IDS : BATTER_TEACHABLE_IDS;
+    const candidates = pool.filter((id) => !player.specialAbilities.includes(id));
+    if (candidates.length > 0 && rng.chance(leagueId === 'PUERTO_RICO' ? 0.8 : 0.4)) {
+      const gainedId = rng.pick(candidates);
+      player.specialAbilities.push(gainedId);
+      gains.push(`特能「${SPECIAL_ABILITY_MAP[gainedId]?.name ?? gainedId}」習得`);
+    }
+  }
+
+  return {
+    ok: true,
+    injured: false,
+    summary: `【${league.name}帰国】${player.name}が大きく成長！（${gains.join('・') || '基礎力向上'}）`,
+  };
 }
 
 /** 指定ポジション（OF含む）の守備適性を引き上げる。新規取得時はメッセージを返す */
@@ -283,7 +907,9 @@ export function processDailyConditionAndTraining(
 
     const medLv = team.facilities.medical;
     const trainLv = team.facilities.training;
-    const trainMult = 1 + (trainLv - 1) * 0.15;
+    const coachBonus = getCoachBonusForPlayer(team, player);
+    const trainMult = (1 + (trainLv - 1) * 0.15) * coachBonus.trainingMult;
+    const growthPhase = getPlayerGrowthPhase(player);
 
     // 1. ケガ回復カウントダウン
     if (player.injuryDays > 0) {
@@ -344,11 +970,43 @@ export function processDailyConditionAndTraining(
           }
         });
       }
-    } else if (player.age <= 25) {
-      // 通常の若手実戦育成（2軍の25歳以下は練習＋実戦でコツコツ成長）
-      const baseGrowthChance = player.rosterStatus === 'NI_GUN' ? 0.024 : 0.015;
+    } else if (growthPhase.phase === 'GROWTH' || growthPhase.phase === 'PRE_GROWTH') {
+      // 成長期は高効率・成長期前は控えめな確率で基礎練習が進捗（2軍＋コーチ育成力を反映）
+      const phaseMult = growthPhase.phase === 'GROWTH' ? 1.15 : 0.5;
+      const baseGrowthChance = (player.rosterStatus === 'NI_GUN' ? 0.024 : 0.015) * phaseMult;
       if (rng.chance(baseGrowthChance * trainMult)) {
         applyFocusedGrowth(player, 1, rng);
+      }
+    }
+
+    // 5b. コーチからの特殊能力伝授（低確率：成長期前・成長期の若手優先）
+    if (
+      (growthPhase.phase === 'PRE_GROWTH' || growthPhase.phase === 'GROWTH') &&
+      coachBonus.teachAbilityIds.length > 0 &&
+      rng.chance(0.0012 * coachBonus.trainingMult)
+    ) {
+      const isP = player.primaryPosition === 'P';
+      const learnable = coachBonus.teachAbilityIds.filter((id) => {
+        const def = SPECIAL_ABILITY_MAP[id];
+        return (
+          def &&
+          def.target === (isP ? 'PITCHER' : 'BATTER') &&
+          !player.specialAbilities.includes(id)
+        );
+      });
+      if (learnable.length > 0) {
+        const gainedId = rng.pick(learnable);
+        player.specialAbilities.push(gainedId);
+        if (player.teamId === state.userTeamId) {
+          const abName = SPECIAL_ABILITY_MAP[gainedId]?.name ?? gainedId;
+          onNews({
+            year: state.year,
+            dateLabel,
+            category: 'RECORD',
+            title: `【コーチ指導】${player.name}が「${abName}」を習得！`,
+            detail: 'コーチ陣の熱心な指導により新たな特殊能力を身につけました。',
+          });
+        }
       }
     }
 
@@ -378,15 +1036,17 @@ export function processDailyConditionAndTraining(
 }
 
 /**
- * オフシーズンの年次成長・加齢衰え処理（成長タイプ・練習方針・出場経験・練習施設Lv反映）
+ * オフシーズンの年次成長・加齢衰え処理（成長フェーズ・練習方針・出場経験・練習施設Lv・コーチ育成力反映）
  */
 export function applyOffseasonGrowthAndAging(
   player: Player,
   trainingFacilityLv: number,
   rng: PRNG,
+  coachTrainingMult = 1.0,
 ): void {
+  const phaseInfo = getPlayerGrowthPhase(player);
   const curve = getAgeCurveDelta(player.age, player.growthType, rng);
-  const trainMult = 1 + (trainingFacilityLv - 1) * 0.15;
+  const trainMult = (1 + (trainingFacilityLv - 1) * 0.15) * coachTrainingMult;
 
   const expBonus =
     player.seasonStats.batting.games >= 50 || player.seasonStats.pitching.games >= 15 ? 1 : 0;
@@ -399,17 +1059,35 @@ export function applyOffseasonGrowthAndAging(
   if (curve >= 0) {
     const gain = Math.max(0, Math.round((curve + expBonus) * trainMult));
     applyFocusedGrowth(player, gain, rng);
-  } else {
+  } else if (phaseInfo.phase === 'DECLINE_EARLY') {
+    // 衰退期前半（パワプロ実測準拠）：身体能力（球速・スタミナ・走力・肩力）から緩やかに低下し、技術系は粘る
     const decline = curve;
     if (player.primaryPosition === 'P' && player.pitcher) {
       player.pitcher.velocity = clamp(player.pitcher.velocity + Math.ceil(decline / 2), 126, 165);
       player.pitcher.stamina = clamp(player.pitcher.stamina + decline, 15, 99);
-      player.pitcher.control = clamp(player.pitcher.control + Math.ceil(decline / 2), 15, 99);
+      if (rng.chance(0.4)) {
+        player.pitcher.control = clamp(player.pitcher.control - 1, 15, 99);
+      }
     } else {
-      player.batter.contact = clamp(player.batter.contact + Math.ceil(decline * 0.7), 15, 99);
+      player.batter.speed = clamp(player.batter.speed + decline - 1, 15, 99);
+      player.batter.arm = clamp(player.batter.arm + Math.ceil(decline * 0.7), 15, 99);
+      if (rng.chance(0.45)) {
+        player.batter.power = clamp(player.batter.power + Math.ceil(decline * 0.5), 15, 99);
+      }
+    }
+  } else {
+    // 衰退期後半：打撃・守備・投手能力すべてが大きく低下
+    const decline = curve;
+    if (player.primaryPosition === 'P' && player.pitcher) {
+      player.pitcher.velocity = clamp(player.pitcher.velocity + Math.ceil(decline * 0.6), 124, 165);
+      player.pitcher.stamina = clamp(player.pitcher.stamina + decline - 1, 15, 99);
+      player.pitcher.control = clamp(player.pitcher.control + Math.ceil(decline * 0.7), 15, 99);
+    } else {
+      player.batter.contact = clamp(player.batter.contact + Math.ceil(decline * 0.8), 15, 99);
       player.batter.power = clamp(player.batter.power + decline, 15, 99);
       player.batter.speed = clamp(player.batter.speed + decline - 1, 15, 99);
-      player.batter.fielding = clamp(player.batter.fielding + Math.ceil(decline * 0.7), 15, 99);
+      player.batter.arm = clamp(player.batter.arm + Math.ceil(decline * 0.8), 15, 99);
+      player.batter.fielding = clamp(player.batter.fielding + Math.ceil(decline * 0.8), 15, 99);
     }
   }
 }

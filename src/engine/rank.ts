@@ -159,6 +159,32 @@ export function getEffectivePositionFit(player: Player, pos: string): number {
 /** 守備位置区分（パワプロ4色グループ） */
 export type PositionColorGroup = 'P' | 'C' | 'IF' | 'OF';
 
+/** 投手の登板適性カラー区分（パワプロ準拠：先発=朱赤 / 中継ぎ=ピンク / 抑え=赤紫） */
+export type PitcherRoleColorGroup = 'STARTER' | 'RELIEVER' | 'CLOSER';
+
+/**
+ * パワプロ風の投手登板適性ネームプレート用に、
+ * 適性を持つ登板区分（先・中・抑）を「メイン適性を先頭にして最大3色」で返す。
+ */
+export function getPitcherRoleColorGroups(player: Player): PitcherRoleColorGroup[] {
+  if (!player.pitcher) return ['STARTER'];
+  const entries: Array<{ group: PitcherRoleColorGroup; fit: number }> = [
+    { group: 'STARTER', fit: player.pitcher.starterFit },
+    { group: 'RELIEVER', fit: player.pitcher.relieverFit },
+    { group: 'CLOSER', fit: player.pitcher.closerFit },
+  ];
+  entries.sort((a, b) => b.fit - a.fit);
+
+  // メイン適性（最大値）は必ず先頭に含め、残りは適性60以上ならサブ色として追加
+  const groups: PitcherRoleColorGroup[] = [entries[0].group];
+  for (let i = 1; i < entries.length; i++) {
+    if (entries[i].fit >= 60) {
+      groups.push(entries[i].group);
+    }
+  }
+  return groups;
+}
+
 export function toPositionColorGroup(pos: string): PositionColorGroup {
   if (pos === 'P') return 'P';
   if (pos === 'C') return 'C';

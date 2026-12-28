@@ -42,6 +42,7 @@ import {
   FieldingPositionMap,
   getDirectionalPitchLevels,
   getPositionPlateStyle,
+  GrowthPhaseBadge,
   PitchArsenalChart,
   PlayerNamePlate,
   PowerproRankLetter,
@@ -349,7 +350,7 @@ function PitcherCompareCard({
   if (!player || !player.pitcher) {
     return (
       <div
-        className={`flex h-[202px] flex-col items-center justify-center overflow-hidden rounded-xl border border-dashed p-2 text-center ${
+        className={`flex h-[212px] flex-col items-center justify-center overflow-hidden rounded-xl border border-dashed p-2 text-center ${
           accent === 'amber' ? 'border-amber-500/40 bg-slate-900/50' : 'border-sky-500/40 bg-slate-900/50'
         }`}
       >
@@ -365,15 +366,17 @@ function PitcherCompareCard({
   const sp = player.seasonStats.pitching;
 
   return (
-    <div className={`h-[202px] overflow-hidden rounded-xl border-2 p-1.5 shadow-lg ${borderCls}`}>
+    <div className={`h-[212px] overflow-hidden rounded-xl border-2 p-1.5 shadow-lg ${borderCls}`}>
       <div className="flex items-center justify-between gap-1 border-b border-slate-800 pb-1">
         <div className="flex min-w-0 items-center gap-1">
           <span className={`shrink-0 rounded px-1 py-0.5 text-[9px] font-black ${badgeCls}`}>
             {slotLabel}
           </span>
-          <span className="truncate rounded border border-rose-400/60 bg-rose-500/30 px-1 py-0.2 text-[11px] font-black leading-tight text-rose-100">
-            {shortName}
-          </span>
+          <PlayerNamePlate
+            player={player}
+            label={shortName}
+            className="px-1.5 py-[1px] text-[11px] leading-tight"
+          />
         </div>
         <div className="flex shrink-0 items-center gap-1">
           <ConditionFaceIcon condition={player.condition} size={15} />
@@ -404,17 +407,15 @@ function PitcherCompareCard({
         </div>
       </div>
 
-      <div className="mt-0.5 flex items-center justify-between rounded bg-slate-950/65 px-1.5 py-[1px] text-[9px] tabular-nums text-slate-300">
+      <div className="mt-0.5 flex items-center justify-between gap-1 rounded bg-slate-950/65 px-1.5 py-[1px] text-[9px] tabular-nums text-slate-300">
         <span>
           防 <strong className="text-emerald-300">{formatEra(sp.earnedRuns, sp.outsPitched)}</strong>
         </span>
-        <span>
-          {sp.wins}勝{sp.losses}敗
-        </span>
+        <GrowthPhaseBadge player={player} showType={false} compact />
         <span>疲{player.fatigue}%</span>
       </div>
 
-      <div className="mt-1 max-h-[100px] overflow-hidden rounded-lg border border-slate-800 bg-slate-950/80 p-0.5">
+      <div className="mt-1 max-h-[108px] overflow-hidden rounded-lg border border-slate-800 bg-slate-950/80 p-0.5">
         <PitchArsenalChart
           pitches={player.pitcher.pitches}
           throwHand={player.throwHand}
@@ -918,6 +919,7 @@ export function RosterPage() {
                     {activePlayer.batHand === 'R' ? '右' : activePlayer.batHand === 'L' ? '左' : '両'}
                     ・疲{activePlayer.fatigue}%
                   </span>
+                  <GrowthPhaseBadge player={activePlayer} showType showArrows compact />
                   {activePlayer.injuryDays > 0 && (
                     <span className="rounded bg-red-500/25 px-1.5 py-0.5 text-[10px] font-black text-red-300">
                       負傷{activePlayer.injuryDays}日
@@ -1641,9 +1643,11 @@ export function RosterPage() {
                       <span className="flex justify-center">
                         <PowerproRankLetter value={calcPlayerOverall(p)} />
                       </span>
-                      <span className="truncate rounded border border-rose-400/50 bg-rose-500/25 px-1.5 py-0.5 text-xs font-black text-rose-50">
-                        {shortName}
-                      </span>
+                      <PlayerNamePlate
+                        player={p}
+                        label={shortName}
+                        className="px-1.5 py-0.5 text-xs"
+                      />
                       <ConditionFaceIcon condition={p.condition} size={17} />
                     </button>
                   );
@@ -1716,9 +1720,11 @@ export function RosterPage() {
                             <span className="flex justify-center">
                               <PowerproRankLetter value={calcPlayerOverall(p)} />
                             </span>
-                            <span className="truncate rounded border border-rose-400/50 bg-rose-500/25 px-1.5 py-0.5 text-xs font-black text-rose-50">
-                              {shortName}
-                            </span>
+                            <PlayerNamePlate
+                              player={p}
+                              label={shortName}
+                              className="px-1.5 py-0.5 text-xs"
+                            />
                             <ConditionFaceIcon condition={p.condition} size={17} />
                           </button>
                         );
@@ -2133,6 +2139,7 @@ export function RosterPage() {
                   <span className="text-[11px] font-bold text-slate-300 tabular-nums">
                     {qp.rosterStatus === 'ICHI_GUN' ? '1軍' : '2軍'}・{qp.age}歳・{handStr}・疲{qp.fatigue}%
                   </span>
+                  <GrowthPhaseBadge player={qp} showType showArrows compact />
                 </div>
                 <button
                   type="button"

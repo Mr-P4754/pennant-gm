@@ -8,14 +8,21 @@ import {
 import { createNewGameState } from '../../src/engine/generator';
 import {
   applyOffseasonGrowthAndAging,
+  checkWinterLeagueEligibility,
   convertMainPosition,
+  dispatchPlayerToWinterLeague,
+  ensureTeamCoaches,
+  getPlayerGrowthPhase,
+  trainCoachAbroadInTeam,
   trainPositionFit,
   trainSpecificPitch,
+  upgradeTeamFacility,
 } from '../../src/engine/growth';
 import { PRNG } from '../../src/engine/prng';
 import {
   getConsolidatedPositionFits,
   getEffectivePositionFit,
+  getPitcherRoleColorGroups,
   getPlayerColorGroups,
 } from '../../src/engine/rank';
 import {
@@ -279,5 +286,63 @@ describe('Phase 2: ライブ観戦・簡易采配・特殊能力・育成検証'
 
     // 先発7名の状態でさらに先発追加しようとすると上限ガード
     expect(assignPitcherRoleInTeam(team, state.players, starter0, 'ROTATION').ok).toBe(false);
+  });
+
+  it('投手登板適性色分け・5段階成長フェーズ判定・コーチ留学・設備投資・ウィンターリーグが正常動作する', () => {
+    const state = createNewGameState(
+      { gamesPerSeason: 60, bankruptcyMode: 'penalty', autoRosterForUser: false },
+      'HRS',
+      'p2_test_8',
+      20260909,
+    );
+    const team = state.teams.HRS;
+    team.finance.funds = 500000;
+
+    // 1. 投手登板適性カラー区分（メイン先頭・60以上を最大3色）
+    const pSample = Object.values(state.players).find(
+      (p) => p.teamId === 'HRS' && p.primaryPosition === 'P' && p.pitcher,
+    )!;
+    pSample.pitcher!.starterFit = 90;
+    pSample.pitcher!.relieverFit = 72;
+    pSample.pitcher!.closerFit = 30;
+    expect(getPitcherRoleColorGroups(pSample)).toEqual(['STARTER', 'RELIEVER']);
+
+    pSample.pitcher!.closerFit = 80;
+    expect(getPitcherRoleColorGroups(pSample)).toEqual(['STARTER', 'CLOSER', 'RELIEVER']);
+
+    // 2. パワプロ準拠5段階成長フェーズ判定
+    expect(getPlayerGrowthPhase({ age: 19, growthType: 'LATE' }).phase).toBe('PRE_GROWTH');
+    expect(getPlayerGrowthPhase({ age: 25, growthType: 'LATE' }).phase).toBe('GROWTH');
+    expect(getPlayerGrowthPhase({ age: 25, growthType: 'LATE' }).efficiencyLevel).toBe(5);
+    expect(getPlayerGrowthPhase({ age: 30, growthType: 'NORMAL' }).phase).toBe('PEAK');
+    expect(getPlayerGrowthPhase({ age: 33, growthType: 'NORMAL' }).phase).toBe('DECLINE_EARLY');
+    expect(getPlayerGrowthPhase({ age: 37, growthType: 'NORMAL' }).phase).toBe('DECLINE_LATE');
+
+    // 3. 設備投資（Lv1 -> Lv2）
+    const facRes = upgradeTeamFacility(team, 'training');
+    expect(facRes.ok).toBe(true);
+    expect(team.facilities.training).toBe(2);
+
+    // 4. コーチ海外留学（育成/分析ランクUP・特能追加・再留学不可）
+    const coaches = ensureTeamCoaches(team);
+    expect(coaches.length).toBe(4);
+    const c0 = coaches[0];
+    const abRes = trainCoachAbroadInTeam(team, c0.id, new PRNG(42));
+    expect(abRes.ok).toBe(true);
+    expect(c0.abroadTrained).toBe(true);
+    expect(trainCoachAbroadInTeam(team, c0.id, new PRNG(43)).ok).toBe(false);
+
+    // 5. ウィンターリーグ派遣（適格若手・生涯1回・成長反映）
+    const youngCandidate = Object.values(state.players).find(
+      (p) => p.teamId === 'HRS' && checkWinterLeagueEligibility(p).eligible,
+    )!;
+    expect(youngCandidate).toBeDefined();
+    youngCandidate.fatigue = 0;
+    const wlRes = dispatchPlayerToWinterLeague(team, youngCandidate, 'ASIA', 2026, new PRNG(100));
+    expect(wlRes.ok).toBe(true);
+    expect(youngCandidate.winterLeagueDone).toBe(true);
+    expect(team.winterLeagueUsedCount).toBe(1);
+    // 2回目は不可
+    expect(checkWinterLeagueEligibility(youngCandidate).eligible).toBe(false);
   });
 });

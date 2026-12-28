@@ -8,6 +8,8 @@ import {
 import {
   ALL_PITCH_CATEGORIES,
   ALL_TRAINING_POSITIONS,
+  getPlayerGrowthPhase,
+  GROWTH_TYPE_LABELS,
   TRAINING_FOCUS_LABELS,
 } from '../../engine/growth';
 import {
@@ -34,6 +36,7 @@ import {
   ConditionFaceIcon,
   FieldingPositionMap,
   getPositionPlateStyle,
+  GrowthPhaseBadge,
   PitchArsenalChart,
   PlayerNamePlate,
   PowerproRankLetter,
@@ -57,12 +60,6 @@ const PITCHER_FOCUSES: TrainingFocus[] = [
   'BREAKING',
   'PITCH_LEARN',
 ];
-const GROWTH_LABELS: Record<string, string> = {
-  EARLY: '早熟',
-  NORMAL: '普通',
-  LATE: '晩成',
-  SUPER_LATE: '超晩成',
-};
 
 type SheetTab = 'MAIN' | 'SUB' | 'GROWTH' | 'PROFILE';
 
@@ -185,6 +182,12 @@ export function PowerproAbilitySheet({
             <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-300">
               {handLabel}・{player.age}歳
             </span>
+            <GrowthPhaseBadge player={player} showType showArrows />
+            {player.winterLeagueDone && (
+              <span className="rounded border border-cyan-500/50 bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-black text-cyan-200">
+                WL済
+              </span>
+            )}
             {player.awakened && (
               <span className="inline-flex items-center gap-0.5 rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-black text-amber-300">
                 <Sparkles className="h-3 w-3" /> 覚醒
@@ -450,13 +453,24 @@ export function PowerproAbilitySheet({
             return <span className="text-[10px] text-slate-600">-</span>;
           };
 
+          const growthInfo = getPlayerGrowthPhase(player);
+
           return (
             <div className="space-y-2.5">
-              <div className="flex items-center justify-between text-[11px] text-slate-400">
-                <span>
-                  基準：<strong className="text-slate-200">{init.recordedYear}年（開始時）</strong>
-                </span>
-                <span>開始時 ➔ 現在の成長比較</span>
+              {/* 成長ステータス＆練習効率バナー */}
+              <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-2.5">
+                <div className="flex flex-wrap items-center justify-between gap-1.5">
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    <GrowthPhaseBadge player={player} showType showArrows />
+                    <span className="text-[11px] font-bold text-slate-300 tabular-nums">
+                      全盛期目安: <strong className="text-amber-300">{growthInfo.peakRangeLabel}</strong>
+                    </span>
+                  </div>
+                  <span className="text-[10px] text-slate-400">
+                    基準：{init.recordedYear}年 ➔ 現在
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] text-slate-400">{growthInfo.advice}</p>
               </div>
 
               {isPitcher && player.pitcher && init.pitcher ? (
@@ -624,9 +638,15 @@ export function PowerproAbilitySheet({
                 <div className="mt-0.5 font-bold text-white">{player.proYears}年目</div>
               </div>
               <div className="rounded-lg border border-slate-800 bg-slate-950/60 p-2.5">
-                <div className="text-[10px] text-slate-400">成長タイプ</div>
-                <div className="mt-0.5 font-bold text-emerald-300">
-                  {GROWTH_LABELS[player.growthType] ?? '普通'}
+                <div className="text-[10px] text-slate-400">成長タイプ / 時期</div>
+                <div className="mt-1 flex flex-wrap items-center gap-1">
+                  <span className="font-bold text-emerald-300">
+                    {GROWTH_TYPE_LABELS[player.growthType] ?? '普通'}
+                  </span>
+                  <GrowthPhaseBadge player={player} showType={false} compact />
+                </div>
+                <div className="mt-0.5 text-[10px] text-slate-400 tabular-nums">
+                  全盛期目安 {getPlayerGrowthPhase(player).peakRangeLabel}
                 </div>
               </div>
             </div>

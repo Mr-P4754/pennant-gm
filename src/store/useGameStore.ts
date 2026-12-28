@@ -16,8 +16,14 @@ import {
   type PitcherUsageRole,
 } from '../engine/aiManager';
 import { createNewGameState } from '../engine/generator';
-import { convertMainPosition } from '../engine/growth';
-import { clamp } from '../engine/prng';
+import {
+  convertMainPosition,
+  dispatchPlayerToWinterLeague,
+  ensureTeamCoaches,
+  trainCoachAbroadInTeam,
+  upgradeTeamFacility,
+} from '../engine/growth';
+import { clamp, PRNG } from '../engine/prng';
 import { commitLiveUserMatch, startNextSeason } from '../engine/seasonRunner';
 import type { GameConfig, GameState, SaveMeta } from '../types/game';
 import type { GameBoxScore } from '../types/match';
@@ -26,6 +32,7 @@ import type {
   TrainingFocus,
   TrainingTargetPosition,
 } from '../types/player';
+import type { Coach, FacilityLevels, WinterLeagueId } from '../types/team';
 import { runSimulationInWorker } from '../workers/simWorkerClient';
 
 interface GameStoreState {
@@ -89,13 +96,28 @@ interface GameStoreState {
   autoArrangeUserTeam: () => Promise<void>;
   setTicketPrice: (price: number) => Promise<void>;
   toggleAutoRosterForUser: () => Promise<void>;
+  /** 球団設備を1レベル強化する */
+  upgradeFacility: (
+    key: keyof FacilityLevels,
+  ) => Promise<{ ok: boolean; reason?: string; newLevel?: number; cost?: number }>;
+  /** コーチを交代・雇用する */
+  hireCoach: (coach: Coach) => Promise<{ ok: boolean; reason?: string }>;
+  /** コーチを海外留学研修へ送り育成力・分析力・指導特能を強化する */
+  trainCoachAbroad: (
+    coachId: string,
+  ) => Promise<{ ok: boolean; reason?: string; summary?: string }>;
+  /** 若手選手をウィンターリーグへ派遣する（年最大4名・7リーグ） */
+  dispatchWinterLeague: (
+    playerId: string,
+    leagueId: WinterLeagueId,
+  ) => Promise<{ ok: boolean; injured?: boolean; reason?: string; summary?: string }>;
 
   /** バックアップ JSON 入出力 */
   getBackupJson: () => string | null;
   importBackupJson: (raw: string) => Promise<void>;
 }
 
-/** 既存セーブデータに initialAbilities がない選手へ現在能力を補完する */
+/** 既存セーブデータに initialAbilities やコーチ陣がない場合に自動補完する */
 function ensureInitialAbilities(state: GameState): boolean {
   let patched = false;
   for (const p of Object.values(state.players)) {
@@ -112,6 +134,16 @@ function ensureInitialAbilities(state: GameState): boolean {
             }
           : undefined,
       };
+      patched = true;
+    }
+  }
+  for (const team of Object.values(state.teams)) {
+    if (!team.coaches || team.coaches.length < 4) {
+      ensureTeamCoaches(team, state.year);
+      patched = true;
+    }
+    if (typeof team.winterLeagueUsedCount !== 'number') {
+      team.winterLeagueUsedCount = 0;
       patched = true;
     }
   }
@@ -504,6 +536,106 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     next.config.autoRosterForUser = !next.config.autoRosterForUser;
     await saveGameToDB(next);
     set({ game: next });
+  },
+
+  upgradeFacility: async (key) => {
+    const current = get().game;
+    if (!current) return { ok: false, reason: 'ゲームが読み込まれていません' };
+    const next = structuredClone(current);
+    const team = next.teams[next.userTeamId];
+    const res = upgradeTeamFacility(team, key);
+    if (!res.ok) {
+      set({ error: res.reason ?? '設備投資に失敗しました' });
+      return res;
+    }
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+    return res;
+  },
+
+  hireCoach: async (coach) => {
+    const current = get().game;
+    if (!current) return { ok: false, reason: 'ゲームが読み込まれていません' };
+    const next = structuredClone(current);
+    const team = next.teams[next.userTeamId];
+    const coaches = ensureTeamCoaches(team, next.year);
+    const signingFee = Math.round(coach.salary * 0.5);
+    if (team.finance.funds < signingFee) {
+      const reason = `契約金が不足しています（必要額：${signingFee.toLocaleString()}万円）`;
+      set({ error: reason });
+      return { ok: false, reason };
+    }
+    team.finance.funds -= signingFee;
+    team.finance.yearlyExpense.staff += signingFee;
+    const idx = coaches.findIndex((c) => c.role === coach.role);
+    const hired: Coach = { ...coach, yearsInTeam: 1 };
+    if (idx >= 0) {
+      coaches[idx] = hired;
+    } else {
+      coaches.push(hired);
+    }
+    team.coaches = coaches;
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+    return { ok: true };
+  },
+
+  trainCoachAbroad: async (coachId) => {
+    const current = get().game;
+    if (!current) return { ok: false, reason: 'ゲームが読み込まれていません' };
+    const next = structuredClone(current);
+    const team = next.teams[next.userTeamId];
+    const rng = new PRNG(next.seed);
+    const res = trainCoachAbroadInTeam(team, coachId, rng);
+    next.seed = rng.getSeed();
+    if (!res.ok) {
+      set({ error: res.reason ?? 'コーチ留学に失敗しました' });
+      return res;
+    }
+    next.news.unshift({
+      id: `coach_abroad_${Date.now()}`,
+      year: next.year,
+      dateLabel: `${next.year}年`,
+      category: 'SYSTEM',
+      title: res.summary ?? 'コーチ海外留学完了',
+      detail: 'チーム全体の指導力が強化されました。',
+    });
+    if (next.news.length > 80) next.news.length = 80;
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+    return res;
+  },
+
+  dispatchWinterLeague: async (playerId, leagueId) => {
+    const current = get().game;
+    if (!current) return { ok: false, reason: 'ゲームが読み込まれていません' };
+    const next = structuredClone(current);
+    const team = next.teams[next.userTeamId];
+    const player = next.players[playerId];
+    if (!player || player.teamId !== team.id) {
+      return { ok: false, reason: '自球団の選手ではありません' };
+    }
+    const rng = new PRNG(next.seed);
+    const res = dispatchPlayerToWinterLeague(team, player, leagueId, next.year, rng);
+    next.seed = rng.getSeed();
+    if (!res.ok) {
+      set({ error: res.reason ?? 'ウィンターリーグ派遣に失敗しました' });
+      return res;
+    }
+    next.news.unshift({
+      id: `wl_${Date.now()}_${playerId}`,
+      year: next.year,
+      dateLabel: `${next.year}年`,
+      category: 'RECORD',
+      title: res.summary ?? `${player.name}がウィンターリーグから帰国`,
+      detail: res.injured
+        ? 'ケガにより育成効果は得られませんでした。回復を待ちましょう。'
+        : '海外での実戦経験により大きく成長を遂げました！',
+    });
+    if (next.news.length > 80) next.news.length = 80;
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+    return res;
   },
 
   getBackupJson: () => {
