@@ -91,6 +91,9 @@ const PITCHER_ROLE_LABELS: Record<PitcherUsageRole, string> = {
 };
 
 const BATTER_FOCUSES: TrainingFocus[] = [
+  'AUTO_WEAKNESS',
+  'AUTO_STRENGTH',
+  'AUTO_AVERAGE',
   'BALANCED',
   'CONTACT',
   'POWER',
@@ -100,6 +103,9 @@ const BATTER_FOCUSES: TrainingFocus[] = [
   'COACH_ABILITY',
 ];
 const PITCHER_FOCUSES: TrainingFocus[] = [
+  'AUTO_WEAKNESS',
+  'AUTO_STRENGTH',
+  'AUTO_AVERAGE',
   'BALANCED',
   'VELOCITY',
   'CONTROL',
@@ -111,10 +117,13 @@ const PITCHER_FOCUSES: TrainingFocus[] = [
 
 const SHORT_FOCUS_LABELS: Record<TrainingFocus, string> = {
   BALANCED: 'バランス',
+  AUTO_WEAKNESS: 'AI弱点',
+  AUTO_STRENGTH: 'AI長所',
+  AUTO_AVERAGE: 'AI平均',
   CONTACT: 'ミート',
   POWER: 'パワー',
   SPEED: '走力',
-  FIELDING: '守備',
+  FIELDING: '守・肩',
   SUB_POSITION: '適性',
   VELOCITY: '球速',
   CONTROL: '制球',
@@ -2503,17 +2512,27 @@ export function RosterPage() {
                 <div>
                   <div className="mb-1.5 text-[11px] font-bold text-slate-400">2. 適用する練習</div>
                   <div className="grid grid-cols-2 gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => setBulkFocus('AUTO_SMART')}
-                      className={`col-span-2 rounded-lg border px-3 py-2 text-xs font-black ${
-                        bulkFocus === 'AUTO_SMART'
-                          ? 'border-amber-400 bg-amber-500/20 text-amber-200'
-                          : 'border-slate-800 bg-slate-950/70 text-slate-300'
-                      }`}
-                    >
-                      ✨ おまかせ（各選手の能力に応じてAI最適割当）
-                    </button>
+                    {(
+                      [
+                        { id: 'AUTO_WEAKNESS' as const, label: 'AI:弱点補強（最低能力）' },
+                        { id: 'AUTO_STRENGTH' as const, label: 'AI:長所強化（最高能力）' },
+                        { id: 'AUTO_AVERAGE' as const, label: 'AI:バランス平均' },
+                        { id: 'AUTO_SMART' as const, label: 'AI:おまかせ最適' },
+                      ] as const
+                    ).map((ai) => (
+                      <button
+                        key={ai.id}
+                        type="button"
+                        onClick={() => setBulkFocus(ai.id)}
+                        className={`rounded-lg border px-2 py-1.5 text-[11px] font-black ${
+                          bulkFocus === ai.id
+                            ? 'border-amber-400 bg-amber-500/20 text-amber-200'
+                            : 'border-slate-800 bg-slate-950/70 text-slate-300'
+                        }`}
+                      >
+                        {ai.label}
+                      </button>
+                    ))}
                     <button
                       type="button"
                       onClick={() => setBulkFocus('BALANCED')}

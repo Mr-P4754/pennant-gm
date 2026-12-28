@@ -261,22 +261,17 @@ export function ArchivePage() {
   };
 
   return (
-    <div className="space-y-4">
-      {/* ヘッダー＆5タブ */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-lg font-black text-white sm:text-xl">球団史・タイトル・通算記録</h1>
-          <p className="text-xs text-slate-400">
-            年間表彰・歴代通算ランキング・野球殿堂・経営＆順位推移グラフ・設定
-          </p>
-        </div>
+    <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden">
+      {/* ヘッダー＆5タブ（1行固定） */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5">
+        <h1 className="text-sm font-black text-white sm:text-base">記録・設定</h1>
 
-        <div className="flex flex-wrap gap-1 rounded-xl border border-slate-800 bg-slate-900 p-1">
+        <div className="flex flex-wrap gap-0.5 rounded-lg border border-slate-800 bg-slate-900 p-0.5">
           {[
-            { id: 'HISTORY' as const, label: '推移・球団史', icon: BarChart3 },
-            { id: 'AWARDS' as const, label: '年間タイトル', icon: Trophy },
-            { id: 'CAREER' as const, label: '通算記録', icon: Medal },
-            { id: 'HOF' as const, label: `殿堂入り(${hallOfFame.length})`, icon: Crown },
+            { id: 'HISTORY' as const, label: '球団史', icon: BarChart3 },
+            { id: 'AWARDS' as const, label: 'タイトル', icon: Trophy },
+            { id: 'CAREER' as const, label: '通算', icon: Medal },
+            { id: 'HOF' as const, label: `殿堂(${hallOfFame.length})`, icon: Crown },
             { id: 'SETTINGS' as const, label: '設定', icon: Settings },
           ].map((t) => {
             const Icon = t.icon;
@@ -285,7 +280,7 @@ export function ArchivePage() {
                 key={t.id}
                 type="button"
                 onClick={() => setTab(t.id)}
-                className={`inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-[11px] font-black transition sm:text-xs ${
+                className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-black transition ${
                   tab === t.id
                     ? 'bg-emerald-500 text-slate-950'
                     : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -298,6 +293,9 @@ export function ArchivePage() {
           })}
         </div>
       </div>
+
+      {/* コンテンツ単一スクロール領域 */}
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-0.5">
 
       {/* ========================================================================
           タブ1: 経営＆順位推移グラフ・歴代球団史
@@ -935,6 +933,7 @@ export function ArchivePage() {
           </section>
         </div>
       )}
+      </div>
     </div>
   );
 }

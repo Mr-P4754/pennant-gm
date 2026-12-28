@@ -82,6 +82,9 @@ export interface PotentialItem {
 /** 個人練習方針 */
 export type TrainingFocus =
   | 'BALANCED'
+  | 'AUTO_WEAKNESS'
+  | 'AUTO_STRENGTH'
+  | 'AUTO_AVERAGE'
   | 'CONTACT'
   | 'POWER'
   | 'SPEED'

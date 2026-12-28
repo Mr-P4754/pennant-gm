@@ -44,38 +44,35 @@ export function StandingsPage() {
     .reverse();
 
   return (
-    <div className="space-y-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <h1 className="text-xl font-black text-white">{game.year}年 順位表・個人成績</h1>
-          <p className="text-xs text-slate-400">
-            選手名タップで詳細能力、試合タップで詳細ボックススコアを表示
-          </p>
+    <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden">
+      {/* 1行ヘッダー＆タブ */}
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5">
+        <h1 className="text-sm font-black text-white sm:text-base">{game.year}年 順位・成績</h1>
+        <div className="flex gap-1 rounded-lg border border-slate-800 bg-slate-900 p-0.5">
+          {[
+            { id: 'STANDINGS' as const, label: '順位表' },
+            { id: 'BATTING' as const, label: '打撃' },
+            { id: 'PITCHING' as const, label: '投手' },
+            { id: 'GAMES' as const, label: '試合ログ' },
+          ].map((t) => (
+            <button
+              key={t.id}
+              type="button"
+              onClick={() => setTab(t.id)}
+              className={`h-7 rounded-md px-2.5 text-[11px] font-black transition ${
+                tab === t.id
+                  ? 'bg-emerald-500 text-slate-950'
+                  : 'text-slate-300 hover:bg-slate-800'
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
         </div>
       </div>
 
-      {/* タブ */}
-      <div className="flex gap-2 overflow-x-auto pb-1">
-        {[
-          { id: 'STANDINGS' as const, label: 'リーグ順位表' },
-          { id: 'BATTING' as const, label: '打撃ランキング' },
-          { id: 'PITCHING' as const, label: '投手ランキング' },
-          { id: 'GAMES' as const, label: '試合結果ログ' },
-        ].map((t) => (
-          <button
-            key={t.id}
-            type="button"
-            onClick={() => setTab(t.id)}
-            className={`min-h-[42px] shrink-0 rounded-xl px-4 py-2 text-xs font-bold transition ${
-              tab === t.id
-                ? 'bg-emerald-500 text-slate-950'
-                : 'border border-slate-800 bg-slate-900 text-slate-300 hover:bg-slate-800'
-            }`}
-          >
-            {t.label}
-          </button>
-        ))}
-      </div>
+      {/* コンテンツ単一スクロール領域 */}
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain pr-0.5">
 
       {/* 順位表 */}
       {tab === 'STANDINGS' && (
@@ -439,6 +436,7 @@ export function StandingsPage() {
           </div>
         </section>
       )}
+      </div>
     </div>
   );
 }

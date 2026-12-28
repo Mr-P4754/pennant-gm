@@ -38,8 +38,13 @@ export function AppShell({ children }: { children: ReactNode }) {
   const toastMessage = useUIStore((s) => s.toastMessage);
   const navigate = useNavigate();
   const location = useLocation();
-  // 編成画面ではページ全体の縦スクロールを無効化し、表／ペイン内スクロールのみにする
-  const isViewportLocked = location.pathname === '/roster';
+  // 主要操作画面は1画面（100dvh）固定にし、ページ全体スクロールとカード内スクロールの重複を防止
+  const isViewportLocked =
+    location.pathname === '/roster' ||
+    location.pathname === '/offseason' ||
+    location.pathname === '/standings' ||
+    location.pathname === '/finance' ||
+    location.pathname === '/archive';
 
   if (!game) return null;
 

@@ -54,6 +54,9 @@ import {
 } from './PowerproVisuals';
 
 const BATTER_FOCUSES: TrainingFocus[] = [
+  'AUTO_WEAKNESS',
+  'AUTO_STRENGTH',
+  'AUTO_AVERAGE',
   'BALANCED',
   'CONTACT',
   'POWER',
@@ -63,6 +66,9 @@ const BATTER_FOCUSES: TrainingFocus[] = [
   'COACH_ABILITY',
 ];
 const PITCHER_FOCUSES: TrainingFocus[] = [
+  'AUTO_WEAKNESS',
+  'AUTO_STRENGTH',
+  'AUTO_AVERAGE',
   'BALANCED',
   'VELOCITY',
   'CONTROL',
@@ -496,11 +502,9 @@ export function PowerproAbilitySheet({
                 <div className="flex items-center justify-between text-[11px]">
                   <span className="flex items-center gap-1 font-black text-amber-300">
                     <Sparkles className="h-3.5 w-3.5" />
-                    潜在能力（{player.potentials?.length ?? 0}個）
+                    潜在能力（{player.potentials?.length ?? 0}）
                   </span>
-                  <span className="text-[10px] text-slate-400">
-                    ※上昇量は開花まで非公開・期限内に条件達成で開花
-                  </span>
+                  <span className="text-[10px] text-slate-400">期限内達成で開花</span>
                 </div>
                 {player.potentials && player.potentials.length > 0 ? (
                   <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">

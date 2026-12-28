@@ -324,4 +324,80 @@ describe('2026ペナント新仕様検証（成長幅・潜在能力・能力タ
     expect(afterAuto.pitchers).toBeLessThanOrEqual(3);
     expect(afterAuto.batters).toBeLessThanOrEqual(3);
   });
+
+  it('④⑤ AI練習3モード（弱点補強・長所強化・バランス平均）と守備練習による肩力上昇が正常動作する', () => {
+    const state = createNewGameState(
+      { gamesPerSeason: 143, bankruptcyMode: 'penalty', autoRosterForUser: false },
+      'HRS',
+      'ai_train_arm',
+      20261111,
+    );
+    const team = state.teams.HRS;
+    team.facilities.training = 3;
+    team.coaches?.forEach((c) => {
+      c.trainingRank = 'S';
+    });
+
+    const baseBatter = getTeamPlayers('HRS', state.players).find((p) => p.primaryPosition !== 'P')!;
+
+    // 1. 守備練習(FIELDING)で肩力(arm)が確実に上昇する
+    const fieldingBatter = structuredClone(baseBatter);
+    fieldingBatter.age = 22;
+    fieldingBatter.growthType = 'NORMAL';
+    fieldingBatter.trainingFocus = 'FIELDING';
+    fieldingBatter.rosterStatus = 'NI_GUN';
+    fieldingBatter.awakened = true;
+    fieldingBatter.batter = { trajectory: 2, contact: 50, power: 50, speed: 50, arm: 45, fielding: 45, catching: 45 };
+    const rngF = new PRNG(40001);
+    for (let d = 0; d < 143; d++) {
+      processDailyConditionAndTraining({ ...state, players: { [fieldingBatter.id]: fieldingBatter } }, rngF, '5/1', () => {});
+    }
+    expect(fieldingBatter.batter.arm).toBeGreaterThan(45);
+
+    // 2. AI弱点補強(AUTO_WEAKNESS): 最も低い能力(arm=30)が重点的に伸びる
+    const weakBatter = structuredClone(baseBatter);
+    weakBatter.age = 22;
+    weakBatter.growthType = 'NORMAL';
+    weakBatter.trainingFocus = 'AUTO_WEAKNESS';
+    weakBatter.rosterStatus = 'NI_GUN';
+    weakBatter.awakened = true;
+    weakBatter.batter = { trajectory: 2, contact: 70, power: 70, speed: 70, arm: 30, fielding: 70, catching: 70 };
+    const rngW = new PRNG(40002);
+    for (let d = 0; d < 143; d++) {
+      processDailyConditionAndTraining({ ...state, players: { [weakBatter.id]: weakBatter } }, rngW, '5/1', () => {});
+    }
+    expect(weakBatter.batter.arm).toBeGreaterThan(33);
+    expect(weakBatter.batter.contact).toBe(70);
+
+    // 3. AI長所強化(AUTO_STRENGTH): 最も高い能力(power=80)がさらに伸びる
+    const strongBatter = structuredClone(baseBatter);
+    strongBatter.age = 22;
+    strongBatter.growthType = 'NORMAL';
+    strongBatter.trainingFocus = 'AUTO_STRENGTH';
+    strongBatter.rosterStatus = 'NI_GUN';
+    strongBatter.awakened = true;
+    strongBatter.batter = { trajectory: 3, contact: 50, power: 80, speed: 50, arm: 50, fielding: 50, catching: 50 };
+    const rngS = new PRNG(40003);
+    for (let d = 0; d < 143; d++) {
+      processDailyConditionAndTraining({ ...state, players: { [strongBatter.id]: strongBatter } }, rngS, '5/1', () => {});
+    }
+    expect(strongBatter.batter.power).toBeGreaterThan(80);
+    expect(strongBatter.batter.contact).toBe(50);
+
+    // 4. AIバランス平均(AUTO_AVERAGE): 突出した能力ではなく低い能力が底上げされ分散が縮む
+    const avgBatter = structuredClone(baseBatter);
+    avgBatter.age = 22;
+    avgBatter.growthType = 'NORMAL';
+    avgBatter.trainingFocus = 'AUTO_AVERAGE';
+    avgBatter.rosterStatus = 'NI_GUN';
+    avgBatter.awakened = true;
+    avgBatter.batter = { trajectory: 2, contact: 40, power: 80, speed: 42, arm: 75, fielding: 75, catching: 75 };
+    const rngA = new PRNG(40004);
+    for (let d = 0; d < 143; d++) {
+      processDailyConditionAndTraining({ ...state, players: { [avgBatter.id]: avgBatter } }, rngA, '5/1', () => {});
+    }
+    expect(avgBatter.batter.contact).toBeGreaterThan(40);
+    expect(avgBatter.batter.speed).toBeGreaterThan(42);
+    expect(avgBatter.batter.power).toBe(80);
+  });
 });

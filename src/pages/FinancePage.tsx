@@ -118,32 +118,33 @@ export function FinancePage() {
     label: string;
     desc: string;
   }> = [
-    { key: 'training', label: '練習施設', desc: '日々の練習・オフシーズンの選手成長効率UP' },
-    { key: 'medical', label: '医療設備', desc: '疲労回復UP・試合中＆ウィンターリーグのケガ率軽減' },
-    { key: 'scouting', label: 'スカウト網', desc: '上位ランク（A/S）コーチ候補の出現率UP' },
-    { key: 'stadium', label: '球場設備', desc: '最大収容人数＋2,500人/Lv・グッズ単価UP' },
+    { key: 'training', label: '練習施設', desc: '練習・オフ成長効率UP' },
+    { key: 'medical', label: '医療設備', desc: '疲労回復UP・ケガ率軽減' },
+    { key: 'scouting', label: 'スカウト網', desc: 'コーチ・ドラフト・外国人調査UP' },
+    { key: 'stadium', label: '球場設備', desc: '収容+2,500人/Lv・グッズUP' },
   ];
 
   return (
-    <div className="space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div>
-          <h1 className="text-lg font-black text-white sm:text-xl">球団経営・育成フロント</h1>
-          <p className="text-xs text-slate-400">
-            {team.name} ・ 保有資金{' '}
-            <strong className={fin.funds < 0 ? 'text-red-400' : 'text-emerald-300'}>
-              {formatMoney(fin.funds)}
-            </strong>
-          </p>
+    <div className="flex min-h-0 flex-1 flex-col gap-2 overflow-hidden">
+      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5">
+        <div className="flex items-center gap-2">
+          <h1 className="text-sm font-black text-white sm:text-base">球団経営</h1>
+          <span
+            className={`rounded bg-slate-900 px-2 py-0.5 text-xs font-black tabular-nums ${
+              fin.funds < 0 ? 'text-red-400' : 'text-emerald-300'
+            }`}
+          >
+            {formatMoney(fin.funds)}
+          </span>
         </div>
 
         {/* 3タブ切替 ＋ 補強センターリンク */}
-        <div className="flex flex-wrap items-center gap-1.5">
-          <div className="flex items-center gap-1 rounded-xl border border-slate-800 bg-slate-900 p-1">
+        <div className="flex flex-wrap items-center gap-1">
+          <div className="flex items-center gap-0.5 rounded-lg border border-slate-800 bg-slate-900 p-0.5">
             {[
               { id: 'OVERVIEW' as const, label: '経営・設備', icon: Building2 },
-              { id: 'COACHES' as const, label: 'コーチ陣', icon: UserCog },
-              { id: 'WINTER_LEAGUE' as const, label: `ウィンターL (${wlRemaining})`, icon: Plane },
+              { id: 'COACHES' as const, label: 'コーチ', icon: UserCog },
+              { id: 'WINTER_LEAGUE' as const, label: `WL(${wlRemaining})`, icon: Plane },
             ].map((t) => {
               const Icon = t.icon;
               return (
@@ -151,7 +152,7 @@ export function FinancePage() {
                   key={t.id}
                   type="button"
                   onClick={() => setTab(t.id)}
-                  className={`inline-flex h-8 items-center gap-1 rounded-lg px-2.5 text-xs font-black transition ${
+                  className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11px] font-black transition ${
                     tab === t.id
                       ? 'bg-emerald-500 text-slate-950'
                       : 'text-slate-300 hover:bg-slate-800 hover:text-white'
@@ -165,30 +166,27 @@ export function FinancePage() {
           </div>
           <Link
             to="/offseason"
-            className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 text-xs font-black text-amber-200 transition hover:bg-amber-500/25"
+            className="inline-flex h-8 items-center gap-1 rounded-lg border border-amber-400/50 bg-amber-500/15 px-2.5 text-[11px] font-black text-amber-200 transition hover:bg-amber-500/25"
           >
             <ArrowLeftRight className="h-3.5 w-3.5" />
             {game.phase === 'OFF_SEASON'
-              ? 'ドラフト・FA・外国人補強'
+              ? 'ストーブリーグ'
               : getAcquisitionDeadlineStatus(game).allowed
-                ? 'トレード・外国人・自由契約（7/31まで）'
-                : '補強（7/31期限終了）'}
+                ? '補強(7/31迄)'
+                : '補強(締切)'}
           </Link>
         </div>
       </div>
 
+      {/* コンテンツ単一スクロール領域 */}
+      <div className="min-h-0 flex-1 space-y-3 overflow-y-auto overscroll-contain pr-0.5">
+
       {inDeficit && (
-        <div className="flex items-start gap-2.5 rounded-xl border border-red-500/40 bg-red-500/15 p-3.5 text-xs text-red-200">
-          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-red-400" />
-          <div>
-            <p className="font-black text-red-300">赤字経営状態（ペナルティ適用中）</p>
-            <p className="mt-0.5">
-              現在の設定：
-              {game.config.bankruptcyMode === 'penalty'
-                ? '継続モード（制限付きで継続可能）'
-                : 'ハードモード（2年連続赤字または-10億円で破綻）'}
-            </p>
-          </div>
+        <div className="flex items-center gap-2 rounded-xl border border-red-500/40 bg-red-500/15 px-3 py-2 text-xs font-bold text-red-200">
+          <ShieldAlert className="h-4 w-4 shrink-0 text-red-400" />
+          <span>
+            赤字ペナルティ中（{game.config.bankruptcyMode === 'penalty' ? '継続可' : '破綻あり'}）
+          </span>
         </div>
       )}
 
@@ -245,11 +243,8 @@ export function FinancePage() {
 
           <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             {/* 収支内訳 */}
-            <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-4 sm:p-5">
+            <section className="rounded-2xl border border-slate-800 bg-slate-900/80 p-3.5 sm:p-4">
               <h2 className="text-sm font-black text-white">{game.year}年 収支状況</h2>
-              <p className="mt-0.5 text-[11px] text-slate-400">
-                ※チケット・グッズ収入はホーム試合ごとに計上、スポンサー・放映権・年俸・維持費は年度末に一括精算されます
-              </p>
 
               <div className="mt-3 space-y-2 text-xs tabular-nums">
                 <div className="flex justify-between border-b border-slate-800 pb-1.5">
@@ -312,15 +307,12 @@ export function FinancePage() {
                 <div className="flex items-center justify-between">
                   <h2 className="flex items-center gap-1.5 text-sm font-black text-white">
                     <Ticket className="h-4 w-4 text-amber-400" />
-                    平均チケット価格設定
+                    チケット価格（目安3,500円）
                   </h2>
                   <span className="text-base font-black text-amber-300 tabular-nums">
                     {fin.ticketPrice.toLocaleString()}円
                   </span>
                 </div>
-                <p className="mt-1 text-xs text-slate-400">
-                  高くすると客単価が上がりますが観客動員率が下がります（適正目安：3,500円前後）。
-                </p>
                 <input
                   type="range"
                   min={2500}
@@ -402,11 +394,9 @@ export function FinancePage() {
           タブ2: コーチ陣管理（育成力・分析力・指導特能・交代雇用・海外留学）
          ======================================================================== */}
       {tab === 'COACHES' && (
-        <div className="space-y-4">
-          <div className="rounded-xl border border-sky-500/35 bg-sky-500/10 p-3 text-xs text-sky-100">
-            <strong className="text-sky-300">パワプロ式コーチ運用：</strong>
-            「育成力」が高いほど日々の練習・オフ成長効率が上がり、「指導特能」を持つコーチは若手へ特殊能力を確率で伝授します。
-            海外留学研修（{formatMoney(COACH_ABROAD_COST)}）で育成力・分析力アップ＆新たな指導特能を習得できます！
+        <div className="space-y-3">
+          <div className="rounded-xl border border-sky-500/35 bg-sky-500/10 px-3 py-2 text-[11px] text-sky-100">
+            育成力＝練習効率 ／ 分析力＝弱点克服・特能習得 ／ 海外留学({formatMoney(COACH_ABROAD_COST)})で強化
           </div>
 
           {/* 現在の球団コーチ4名 */}
@@ -581,14 +571,8 @@ export function FinancePage() {
              ======================================================================== */}
           {tab === 'WINTER_LEAGUE' && (
             <div className="space-y-4">
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/40 bg-cyan-500/10 p-3 text-xs text-cyan-100">
-                <div>
-                  <strong className="text-cyan-300">ウィンターリーグ海外派遣（12月中旬 ストーブリーグ日程限定）</strong>
-                  <p className="mt-0.5 text-[11px] text-cyan-100/85">
-                    実際の派遣実行はオフシーズンの「12月中旬 ウィンターリーグ」日程で行います（年最大4名・生涯1回）。
-                    ここでは各リーグの解放条件と派遣適格選手の事前確認ができます。
-                  </p>
-                </div>
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/40 bg-cyan-500/10 px-3 py-2 text-xs text-cyan-100">
+                <strong className="text-cyan-300">ウィンターリーグ（12月下旬・年最大4名）</strong>
                 {game.phase === 'OFF_SEASON' && game.offseason?.stage === 'WINTER_LEAGUE' ? (
                   <Link
                     to="/offseason"
@@ -745,6 +729,7 @@ export function FinancePage() {
           </section>
         </div>
       )}
+      </div>
     </div>
   );
 }

@@ -26,17 +26,20 @@ import { computeLeagueStandings } from './standings';
 /** 練習方針の日本語ラベル */
 export const TRAINING_FOCUS_LABELS: Record<TrainingFocus, string> = {
   BALANCED: 'バランス練習',
+  AUTO_WEAKNESS: 'AI:弱点補強',
+  AUTO_STRENGTH: 'AI:長所強化',
+  AUTO_AVERAGE: 'AI:バランス平均',
   CONTACT: 'ミート特訓',
   POWER: 'パワー特訓',
-  SPEED: '走塁・走力特訓',
-  FIELDING: '守備・捕球特訓',
+  SPEED: '走力特訓',
+  FIELDING: '守備・肩・捕球',
   SUB_POSITION: '守備適性・コンバート',
   VELOCITY: '球速強化',
   CONTROL: '制球力強化',
   STAMINA: 'スタミナ強化',
-  BREAKING: '変化球総合強化',
-  PITCH_LEARN: '指定変化球習得・強化',
-  COACH_ABILITY: 'コーチ特能練習',
+  BREAKING: '変化球総合',
+  PITCH_LEARN: '指定変化球',
+  COACH_ABILITY: 'コーチ特能',
 };
 
 /** 選択可能な変化球一覧 */
@@ -888,6 +891,78 @@ export function convertMainPosition(
   return { ok: true };
 }
 
+/** AI自動練習（弱点補強・長所強化・バランス平均）の対象能力をリアルタイム算出 */
+export function resolveAiBatterStatKey(
+  player: Player,
+  mode: 'AUTO_WEAKNESS' | 'AUTO_STRENGTH' | 'AUTO_AVERAGE',
+  rng?: PRNG,
+): 'contact' | 'power' | 'speed' | 'arm' | 'fielding' | 'catching' {
+  const b = player.batter;
+  const entries: Array<{ key: 'contact' | 'power' | 'speed' | 'arm' | 'fielding' | 'catching'; val: number }> = [
+    { key: 'contact', val: b.contact },
+    { key: 'power', val: b.power },
+    { key: 'speed', val: b.speed },
+    { key: 'arm', val: b.arm },
+    { key: 'fielding', val: b.fielding },
+    { key: 'catching', val: b.catching },
+  ];
+  const trainable = entries.filter((e) => e.val < 99);
+  const pool = trainable.length > 0 ? trainable : entries;
+
+  if (mode === 'AUTO_STRENGTH') {
+    return [...pool].sort((a, x) => x.val - a.val)[0].key;
+  }
+  if (mode === 'AUTO_AVERAGE') {
+    const avg = entries.reduce((s, e) => s + e.val, 0) / entries.length;
+    const belowAvg = pool.filter((e) => e.val < avg);
+    if (belowAvg.length > 0 && rng) {
+      return rng.pick(belowAvg).key;
+    }
+    return [...pool].sort((a, x) => a.val - x.val)[0].key;
+  }
+  // AUTO_WEAKNESS: 最も低い能力を重点育成
+  return [...pool].sort((a, x) => a.val - x.val)[0].key;
+}
+
+/** 投手用：AI自動練習（弱点補強・長所強化・バランス平均）の対象カテゴリをリアルタイム算出 */
+export function resolveAiPitcherTarget(
+  player: Player,
+  mode: 'AUTO_WEAKNESS' | 'AUTO_STRENGTH' | 'AUTO_AVERAGE',
+  rng?: PRNG,
+): 'VELOCITY' | 'CONTROL' | 'STAMINA' | 'BREAKING' {
+  const p = player.pitcher;
+  if (!p) return 'CONTROL';
+  const velScore = clamp((p.velocity - 125) * 2.5, 10, 99);
+  const avgBreak =
+    p.pitches.length > 0
+      ? p.pitches.reduce((s, x) => s + x.level, 0) / p.pitches.length
+      : 1;
+  const breakScore = clamp(avgBreak * 14, 14, 98);
+  const canBreak = p.pitches.some((x) => x.level < 7);
+
+  const entries: Array<{ key: 'VELOCITY' | 'CONTROL' | 'STAMINA' | 'BREAKING'; val: number; trainable: boolean }> = [
+    { key: 'VELOCITY', val: velScore, trainable: p.velocity < 165 },
+    { key: 'CONTROL', val: p.control, trainable: p.control < 99 },
+    { key: 'STAMINA', val: p.stamina, trainable: p.stamina < 99 },
+    { key: 'BREAKING', val: breakScore, trainable: canBreak },
+  ];
+  const pool = entries.filter((e) => e.trainable);
+  const targetPool = pool.length > 0 ? pool : entries;
+
+  if (mode === 'AUTO_STRENGTH') {
+    return [...targetPool].sort((a, x) => x.val - a.val)[0].key;
+  }
+  if (mode === 'AUTO_AVERAGE') {
+    const avg = entries.reduce((s, e) => s + e.val, 0) / entries.length;
+    const belowAvg = targetPool.filter((e) => e.val < avg);
+    if (belowAvg.length > 0 && rng) {
+      return rng.pick(belowAvg).key;
+    }
+    return [...targetPool].sort((a, x) => a.val - x.val)[0].key;
+  }
+  return [...targetPool].sort((a, x) => a.val - x.val)[0].key;
+}
+
 /** 個人練習方針に従って成長を振り分ける（1ステップ=原則+1、ランクC65/変化球Lv5以降の鈍化を反映） */
 function applyFocusedGrowth(
   player: Player,
@@ -913,7 +988,12 @@ function applyFocusedGrowth(
 
   if (player.primaryPosition === 'P' && player.pitcher) {
     const p = player.pitcher;
-    switch (focus) {
+    const effectiveFocus: TrainingFocus =
+      focus === 'AUTO_WEAKNESS' || focus === 'AUTO_STRENGTH' || focus === 'AUTO_AVERAGE'
+        ? resolveAiPitcherTarget(player, focus, rng)
+        : focus;
+
+    switch (effectiveFocus) {
       case 'VELOCITY':
         for (let i = 0; i < amount; i++) {
           const vFactor = applyDiminishing ? getVelocityDiminishingFactor(p.velocity) : 1.0;
@@ -937,7 +1017,9 @@ function applyFocusedGrowth(
             if (upgradable.length === 0) break;
             const target = rng.pick(upgradable);
             const pFactor = applyDiminishing ? getPitchLevelDiminishingFactor(target.level) : 1.0;
-            if (pFactor >= 1.0 || rng.chance(pFactor)) {
+            // AIモード経由で BREAKING が選ばれた場合は基礎練習と同じ頻度で呼ばれるため約0.32倍で調整
+            const aiScale = focus === 'BREAKING' ? 1.0 : 0.32;
+            if (rng.chance(pFactor * aiScale)) {
               target.level = clamp(target.level + 1, 1, 7);
             }
           }
@@ -985,6 +1067,17 @@ function applyFocusedGrowth(
 
   // 野手
   const b = player.batter;
+  if (focus === 'AUTO_WEAKNESS' || focus === 'AUTO_STRENGTH' || focus === 'AUTO_AVERAGE') {
+    for (let i = 0; i < amount; i++) {
+      const key = resolveAiBatterStatKey(player, focus, rng);
+      b[key] = tryIncStat(b[key], 15, 99, 1);
+      if (key === 'power' && b.power >= 78 && b.trajectory < 4 && rng.chance(0.06)) {
+        b.trajectory = (b.trajectory + 1) as 1 | 2 | 3 | 4;
+      }
+    }
+    return;
+  }
+
   switch (focus) {
     case 'CONTACT':
       b.contact = tryIncStat(b.contact, 15, 99, amount);
@@ -999,9 +1092,13 @@ function applyFocusedGrowth(
       b.speed = tryIncStat(b.speed, 15, 99, amount);
       break;
     case 'FIELDING':
+      // ⑤ 守備練習で守備力・肩力・捕球の3能力がバランスよく成長（守備40% / 肩30% / 捕球30%）
       for (let i = 0; i < amount; i++) {
-        if (rng.chance(0.6)) {
+        const roll = rng.next();
+        if (roll < 0.4) {
           b.fielding = tryIncStat(b.fielding, 15, 99, 1);
+        } else if (roll < 0.7) {
+          b.arm = tryIncStat(b.arm, 15, 99, 1);
         } else {
           b.catching = tryIncStat(b.catching, 15, 99, 1);
         }
@@ -1019,9 +1116,9 @@ function applyFocusedGrowth(
       break;
     }
     default: {
-      // バランス練習：ミ・パ・走・守・捕のいずれか1項目を1回につき+1
+      // バランス練習：ミ・パ・走・肩・守・捕のいずれか1項目を1回につき+1
       for (let i = 0; i < amount; i++) {
-        const key = rng.pick(['contact', 'power', 'speed', 'fielding', 'catching'] as const);
+        const key = rng.pick(['contact', 'power', 'speed', 'arm', 'fielding', 'catching'] as const);
         b[key] = tryIncStat(b[key], 15, 99, 1);
       }
       break;

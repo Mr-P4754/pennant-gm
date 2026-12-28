@@ -425,6 +425,12 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
           else if (p.batter.speed >= 70 && p.batter.speed < 88) p.trainingFocus = 'SPEED';
           else p.trainingFocus = 'FIELDING';
         }
+      } else if (
+        focus === 'AUTO_WEAKNESS' ||
+        focus === 'AUTO_STRENGTH' ||
+        focus === 'AUTO_AVERAGE'
+      ) {
+        p.trainingFocus = focus;
       } else {
         const isP = p.primaryPosition === 'P';
         if (isP && batterOnly.includes(focus)) continue;
