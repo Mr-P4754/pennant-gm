@@ -45,6 +45,53 @@ export interface PostseasonSeries {
   winnerTeamId: string | null;
 }
 
+/** タイトル受賞者1件分（引退・移籍後も名前と成績を保持） */
+export interface AwardWinner {
+  playerId: string;
+  playerName: string;
+  teamId: string;
+  statLabel: string;
+}
+
+/** 1リーグ分の年間個人タイトル */
+export interface LeagueAwards {
+  leagueId: LeagueId;
+  mvp: AwardWinner | null;
+  rookie: AwardWinner | null;
+  battingAvg: AwardWinner | null;
+  homeRuns: AwardWinner | null;
+  rbi: AwardWinner | null;
+  hits: AwardWinner | null;
+  stolenBases: AwardWinner | null;
+  era: AwardWinner | null;
+  wins: AwardWinner | null;
+  strikeouts: AwardWinner | null;
+  saves: AwardWinner | null;
+  holds: AwardWinner | null;
+  bestNine: Array<{ positionLabel: string; winner: AwardWinner }>;
+}
+
+/** 1シーズン全体の表彰結果 */
+export interface SeasonAwards {
+  year: number;
+  sawamura: AwardWinner | null;
+  cu: LeagueAwards;
+  pf: LeagueAwards;
+}
+
+/** 殿堂入りレジェンド記録 */
+export interface HallOfFameEntry {
+  playerId: string;
+  playerName: string;
+  primaryPosition: Player['primaryPosition'];
+  lastTeamId: string | null;
+  inductedYear: number;
+  retiredAge: number;
+  careerSummary: string;
+  reason: string;
+  awardCount: number;
+}
+
 /** 年度別球団史・リーグ結果サマリー */
 export interface SeasonHistory {
   year: number;
@@ -57,6 +104,12 @@ export interface SeasonHistory {
   userTeamDraws: number;
   userTeamNetIncome: number;
   userTeamEndFunds: number;
+  /** 期末ファン数（万人） */
+  userTeamFanCount?: number;
+  /** 平均観客動員数 */
+  userTeamAvgAttendance?: number;
+  /** 年間個人タイトル表彰 */
+  awards?: SeasonAwards;
 }
 
 /** ドラフト候補生 */
@@ -147,6 +200,8 @@ export interface GameState {
   postseason: PostseasonSeries[];
   news: NewsItem[];
   history: SeasonHistory[];
+  /** 殿堂入りレジェンド一覧（Phase 4） */
+  hallOfFame?: HallOfFameEntry[];
   /** オフシーズン補強（およびシーズン中トレード・助っ人候補）データ */
   offseason?: OffseasonState;
 }

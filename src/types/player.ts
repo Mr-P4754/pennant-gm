@@ -194,6 +194,8 @@ export interface Player {
   seasonStats: PlayerStatsBundle;
   careerStats: PlayerStatsBundle;
   yearlyHistory: YearlyStatRecord[];
+  /** 獲得タイトル履歴（Phase 4：年間表彰・殿堂入り審査に使用） */
+  awardsHistory?: Array<{ year: number; title: string }>;
 }
 
 export function createEmptyBattingStats(): BattingStats {

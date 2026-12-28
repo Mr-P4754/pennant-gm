@@ -732,6 +732,25 @@ export function PowerproAbilitySheet({
                 </div>
               ))}
             </div>
+
+            {/* 獲得タイトル履歴（Phase 4） */}
+            {player.awardsHistory && player.awardsHistory.length > 0 && (
+              <div className="rounded-xl border border-amber-500/35 bg-amber-500/10 p-3">
+                <div className="text-[11px] font-black text-amber-300">
+                  獲得タイトル歴（計 {player.awardsHistory.length}回）
+                </div>
+                <div className="mt-1.5 flex flex-wrap gap-1.5">
+                  {player.awardsHistory.map((aw, idx) => (
+                    <span
+                      key={`${aw.year}_${aw.title}_${idx}`}
+                      className="rounded-md border border-amber-400/50 bg-slate-950/75 px-2 py-0.5 text-[10px] font-black text-amber-200 tabular-nums"
+                    >
+                      {aw.year}年 {aw.title}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            )}
           </div>
         )}
 

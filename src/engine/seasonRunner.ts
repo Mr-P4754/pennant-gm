@@ -23,6 +23,11 @@ import {
   finishDraftConference,
   renewAllRemainingContracts,
 } from './offseason';
+import {
+  computeSeasonAwards,
+  processOffseasonAutoRetirements,
+  recordSeasonAwardsToPlayers,
+} from './records';
 import { PRNG } from './prng';
 import { calcPlayerOverall, formatMoney } from './rank';
 import { formatSeasonDateLabel, generateRegularSeasonSchedule } from './schedule';
@@ -346,6 +351,14 @@ function finalizeSeasonToOffseason(state: GameState): void {
   awardSeasonPerformanceAbilities(state, awardRng, (item) => pushNews(state, item));
   state.seed = awardRng.getSeed();
 
+  // Phase 4: 年間タイトル表彰（MVP・新人王・沢村賞・打撃5冠・投手5冠・ベストナイン）
+  const seasonAwards = computeSeasonAwards(state);
+  recordSeasonAwardsToPlayers(state, seasonAwards, (item) => pushNews(state, item));
+  const avgAtt =
+    userTeam.finance.yearlyHomeGames > 0
+      ? Math.round(userTeam.finance.yearlyAttendance / userTeam.finance.yearlyHomeGames)
+      : 0;
+
   state.history.push({
     year: state.year,
     cuChampionId: cu[0].teamId,
@@ -357,6 +370,9 @@ function finalizeSeasonToOffseason(state: GameState): void {
     userTeamDraws: userStanding.draws,
     userTeamNetIncome: userNetIncome,
     userTeamEndFunds: userTeam.finance.funds,
+    userTeamFanCount: userTeam.finance.fanCount,
+    userTeamAvgAttendance: avgAtt,
+    awards: seasonAwards,
   });
 
   pushNews(state, {
@@ -573,6 +589,9 @@ export function startNextSeason(inputState: GameState): GameState {
       player.salary = Math.round((player.salary * 0.65 + targetSalary * 0.35) / 50) * 50;
     }
   }
+
+  // Phase 4: 高齢・限界選手の自然引退と殿堂入り自動審査
+  processOffseasonAutoRetirements(state);
 
   // 全12球団の収支リセット・コーチ年次更新・ウィンターリーグ枠リセットと編成見直し
   for (const team of Object.values(state.teams)) {

@@ -37,6 +37,7 @@ import {
   signFreeAgentPlayer,
   submitUserDraftPick,
 } from '../engine/offseason';
+import { retirePlayerAndOptionalCoach } from '../engine/records';
 import { clamp, PRNG } from '../engine/prng';
 import { commitLiveUserMatch, startNextSeason } from '../engine/seasonRunner';
 import type { GameConfig, GameState, OffseasonStage, SaveMeta } from '../types/game';
@@ -46,7 +47,7 @@ import type {
   TrainingFocus,
   TrainingTargetPosition,
 } from '../types/player';
-import type { Coach, FacilityLevels, WinterLeagueId } from '../types/team';
+import type { Coach, CoachRole, FacilityLevels, WinterLeagueId } from '../types/team';
 import { runSimulationInWorker } from '../workers/simWorkerClient';
 
 interface GameStoreState {
@@ -155,6 +156,11 @@ interface GameStoreState {
   ) => Promise<{ ok: boolean; accepted: boolean; message: string }>;
   acquireForeignPlayer: (candidateId: string) => Promise<{ ok: boolean; message: string }>;
   scoutNewForeignPlayers: () => Promise<{ ok: boolean; message: string }>;
+  /** Phase 4: ベテラン選手の引退・殿堂入り審査・コーチ転身 */
+  retirePlayer: (
+    playerId: string,
+    convertToCoachRole?: CoachRole,
+  ) => Promise<{ ok: boolean; inducted?: boolean; message: string }>;
 
   /** バックアップ JSON 入出力 */
   getBackupJson: () => string | null;
@@ -193,6 +199,10 @@ function ensureInitialAbilities(state: GameState): boolean {
   }
   if (!state.offseason || state.offseason.year !== state.year) {
     ensureOffseasonState(state);
+    patched = true;
+  }
+  if (!Array.isArray(state.hallOfFame)) {
+    state.hallOfFame = [];
     patched = true;
   }
   return patched;
@@ -878,6 +888,20 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     if (!current) return { ok: false, message: 'ゲームが読み込まれていません' };
     const next = structuredClone(current);
     const res = refreshForeignCandidates(next);
+    if (!res.ok) {
+      set({ error: res.message });
+      return res;
+    }
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+    return res;
+  },
+
+  retirePlayer: async (playerId, convertToCoachRole) => {
+    const current = get().game;
+    if (!current) return { ok: false, message: 'ゲームが読み込まれていません' };
+    const next = structuredClone(current);
+    const res = retirePlayerAndOptionalCoach(next, playerId, convertToCoachRole);
     if (!res.ok) {
       set({ error: res.message });
       return res;
