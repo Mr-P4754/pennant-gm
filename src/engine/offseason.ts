@@ -27,6 +27,7 @@ import {
 import { autoManageTeamRoster, getTeamPlayers } from './aiManager';
 import { isInDeficitPenalty } from './finance';
 import { getPlayerGrowthPhase } from './growth';
+import { assignAbilityType, generateInitialPotentials } from './potential';
 import { clamp, PRNG } from './prng';
 import { calcPlayerOverall, formatMoney } from './rank';
 import { computeLeagueStandings } from './standings';
@@ -52,12 +53,13 @@ const BATTER_POSITIONS: Exclude<Position, 'P'>[] = [
   'RF',
 ];
 
-/** パワプロ準拠の不可逆ストーブリーグ日程順 */
+/** パワプロ準拠の不可逆ストーブリーグ日程順（FA・自由契約・外国人を完全分離） */
 export const OFFSEASON_STAGE_ORDER: OffseasonStage[] = [
   'DRAFT',
   'CONTRACTS',
   'FA',
   'FREE_AGENTS',
+  'FOREIGN_PLAYERS',
   'WINTER_LEAGUE',
   'SPRING_CAMP',
 ];
@@ -86,12 +88,18 @@ export const OFFSEASON_STAGE_META: Record<
   },
   FREE_AGENTS: {
     dateLabel: '12月上旬',
-    title: '自由契約・助っ人',
-    shortLabel: '自由契約/助っ人',
-    desc: '戦力外選手（トライアウト）および新外国人助っ人の獲得交渉を行います。',
+    title: '自由契約選手獲得',
+    shortLabel: '自由契約',
+    desc: '戦力外・トライアウト市場の選手を格安年俸で獲得できます。',
+  },
+  FOREIGN_PLAYERS: {
+    dateLabel: '12月中旬',
+    title: '外国人選手獲得',
+    shortLabel: '外国人獲得',
+    desc: '海外スカウト網で発掘した新外国人助っ人の獲得交渉を行います（1軍外国人枠は最大4名）。',
   },
   WINTER_LEAGUE: {
-    dateLabel: '12月中旬',
+    dateLabel: '12月下旬',
     title: 'ウィンターリーグ',
     shortLabel: 'ウィンターL',
     desc: '若手を最大4名まで海外冬季リーグへ派遣できます（終了後キャンプインへ）。',
@@ -103,6 +111,58 @@ export const OFFSEASON_STAGE_META: Record<
     desc: '入団前の急成長発表・トレード最終調整を行い、新シーズン開幕へ進みます！',
   },
 };
+
+/**
+ * ⑦ 現実同様の「7月31日 補強期限」判定（トレード・新外国人獲得・自由契約獲得）
+ * - オフシーズン（ストーブリーグ）：補強可能
+ * - レギュラーシーズン（143試合制）：7月31日まで補強可能、8月1日以降は終了
+ * - レギュラーシーズン（60試合制）：45試合消化（75%・7/31相当）まで補強可能、以降は終了
+ * - ポストシーズン／ゲームオーバー：補強不可
+ */
+export function getAcquisitionDeadlineStatus(state: GameState): {
+  allowed: boolean;
+  deadlineLabel: string;
+  reason?: string;
+} {
+  if (state.phase === 'OFF_SEASON') {
+    return { allowed: true, deadlineLabel: 'オフシーズン補強期間' };
+  }
+  if (state.phase !== 'REGULAR_SEASON') {
+    return {
+      allowed: false,
+      deadlineLabel: '7月31日 補強期限終了',
+      reason: 'ポストシーズン中はトレード・外国人獲得などの補強はできません。',
+    };
+  }
+
+  const nextGame = state.schedule.find(
+    (g) => g.dateIndex === state.currentDateIndex && !g.played,
+  );
+  const label = nextGame?.dateLabel ?? '9/30';
+  const month = Number(label.split('/')[0] ?? 9);
+
+  if (state.config.gamesPerSeason === 143) {
+    if (month >= 8) {
+      return {
+        allowed: false,
+        deadlineLabel: '7月31日 補強期限終了',
+        reason: `補強期限（7月31日）を過ぎているため、現在（${label}）はトレード・新外国人・自由契約の補強はできません。`,
+      };
+    }
+    return { allowed: true, deadlineLabel: '補強期限：7月31日まで' };
+  }
+
+  // 60試合短縮モード：カレンダー上8月到達 または 45試合目（75%）超過で7/31相当締切
+  if (month >= 8 || state.currentDateIndex >= 45) {
+    return {
+      allowed: false,
+      deadlineLabel: '補強期限終了（7/31相当）',
+      reason: '短縮シーズンの補強期限（45試合消化＝7/31相当）を過ぎたため、今季の補強は締め切られました。',
+    };
+  }
+  const remainGames = Math.max(0, 45 - state.currentDateIndex);
+  return { allowed: true, deadlineLabel: `補強期限：残り約${remainGames}試合（7/31相当）` };
+}
 
 /** ドラフト契約金（巡目別・万円） */
 export const DRAFT_SIGNING_BONUSES: Record<number, number> = {
@@ -291,6 +351,10 @@ function buildGeneratedPlayer(params: {
   };
 
   player.specialAbilities = assignInitialSpecialAbilities(rng, player, isStarPotential);
+  player.abilityType = assignAbilityType(player, rng);
+  player.potentials = generateInitialPotentials(player, rng, {
+    isRookie: !isForeign,
+  });
   player.initialAbilities = {
     recordedYear: year,
     batter: { ...player.batter },
@@ -324,14 +388,32 @@ function pickProspectNickname(player: Player, grade: DraftProspect['scoutGrade']
   return 'センス抜群の好打者';
 }
 
-/** ドラフト候補生48名を生成（高卒・大卒・社会人・ゲームエイト準拠バランス） */
+/**
+ * ドラフト候補生64名を生成（高卒・大卒・社会人・現実的バランス）
+ * - 評価S（怪物級）は2〜3年に1〜2人程度（毎年 0名:45%, 1名:40%, 2名:15%）
+ * - 評価Aは4〜6名、評価Bは14〜18名、残りは評価C（一部に高潜在・隠れ潜在の原石）
+ */
 export function generateDraftProspects(
   state: GameState,
   rng: PRNG,
-  count = 48,
+  count = 64,
 ): DraftProspect[] {
   const usedNames = new Set<string>();
   const prospects: DraftProspect[] = [];
+
+  const sRoll = rng.next();
+  const sQuota = sRoll < 0.45 ? 0 : sRoll < 0.85 ? 1 : 2;
+  const aQuota = rng.int(4, 6);
+  const bQuota = rng.int(14, 18);
+
+  const tierList: Array<'S' | 'A' | 'B' | 'C'> = [];
+  for (let i = 0; i < count; i++) {
+    if (i < sQuota) tierList.push('S');
+    else if (i < sQuota + aQuota) tierList.push('A');
+    else if (i < sQuota + aQuota + bQuota) tierList.push('B');
+    else tierList.push('C');
+  }
+  const shuffledTiers = rng.shuffle(tierList);
 
   for (let i = 0; i < count; i++) {
     const isPitcher = i < Math.round(count * 0.48);
@@ -345,21 +427,23 @@ export function generateDraftProspects(
     ]);
     const age = origin === 'HIGH_SCHOOL' ? 18 : origin === 'UNIVERSITY' ? 22 : rng.int(23, 25);
 
-    // 記事準拠：高卒は早熟〜普通寄り＋原石枠、大卒・社会人は即戦力＋晩成・超晩成が出やすい
+    // 高卒は早熟〜普通寄り＋原石枠、大卒・社会人は普通〜晩成が出やすい
     const growthType: GrowthType =
       origin === 'HIGH_SCHOOL'
         ? rng.pick(['SUPER_EARLY', 'EARLY', 'EARLY', 'NORMAL', 'NORMAL', 'LATE'])
         : rng.pick(['NORMAL', 'NORMAL', 'LATE', 'LATE', 'SUPER_LATE', 'EARLY']);
 
-    // 目玉枠（上位6名ほどはS評価の怪物級）
-    const isTopGem = i % 8 === 0;
-    const isUpper = i % 4 === 1;
-    const originReadyBonus = origin === 'INDUSTRIAL' ? 6 : origin === 'UNIVERSITY' ? 4 : -3;
-    const baseAbility = isTopGem
-      ? rng.int(64, 73) + originReadyBonus
-      : isUpper
-        ? rng.int(55, 64) + originReadyBonus
-        : rng.int(44, 56) + originReadyBonus;
+    const tier = shuffledTiers[i];
+    const originReadyBonus =
+      origin === 'INDUSTRIAL' ? 3 : origin === 'UNIVERSITY' ? 2 : -3;
+    const baseAbility =
+      tier === 'S'
+        ? rng.int(62, 67) + originReadyBonus
+        : tier === 'A'
+          ? rng.int(55, 60) + originReadyBonus
+          : tier === 'B'
+            ? rng.int(47, 53) + originReadyBonus
+            : rng.int(37, 45) + originReadyBonus;
 
     const id = `DR_${state.year}_${String(i + 1).padStart(3, '0')}`;
     const name = generateUniqueName(rng, false, state.players, usedNames);
@@ -372,13 +456,24 @@ export function generateDraftProspects(
       baseAbility,
       growthType,
       year: state.year + 1,
-      isStarPotential: isTopGem,
+      isStarPotential: tier === 'S' || (tier === 'A' && rng.chance(0.45)),
       rng,
     });
-    const ovr = calcPlayerOverall(player);
-    const scoutGrade: DraftProspect['scoutGrade'] =
-      ovr >= 66 || isTopGem ? 'S' : ovr >= 58 ? 'A' : ovr >= 50 ? 'B' : 'C';
-    player.salary = scoutGrade === 'S' ? 1500 : scoutGrade === 'A' ? 1200 : 800;
+
+    // S枠以外の能力が極端に高くなり過ぎないよう現実範囲に抑える
+    if (tier !== 'S' && player.primaryPosition === 'P' && player.pitcher) {
+      player.pitcher.control = Math.min(player.pitcher.control, tier === 'A' ? 70 : 62);
+      player.pitcher.stamina = Math.min(player.pitcher.stamina, tier === 'A' ? 74 : 66);
+      player.pitcher.velocity = Math.min(player.pitcher.velocity, tier === 'A' ? 153 : 149);
+    } else if (tier !== 'S') {
+      const cap = tier === 'A' ? 72 : tier === 'B' ? 64 : 58;
+      player.batter.contact = Math.min(player.batter.contact, cap);
+      player.batter.power = Math.min(player.batter.power, cap + 3);
+    }
+
+    const scoutGrade: DraftProspect['scoutGrade'] = tier;
+    player.salary =
+      scoutGrade === 'S' ? 1500 : scoutGrade === 'A' ? 1200 : scoutGrade === 'B' ? 900 : 600;
 
     prospects.push({
       id,
@@ -401,7 +496,7 @@ export function generateDraftProspects(
   return prospects;
 }
 
-/** 助っ人外国人候補6名（投手3・野手3）を生成（スカウト網Lvで品質向上） */
+/** 助っ人外国人候補10名（投手5・野手5）を生成（スカウト網Lvで品質向上） */
 export function generateForeignCandidates(
   state: GameState,
   scoutingLv: number,
@@ -410,13 +505,13 @@ export function generateForeignCandidates(
 ): ForeignCandidate[] {
   const usedNames = new Set<string>();
   const candidates: ForeignCandidate[] = [];
-  const scoutBonus = (scoutingLv - 1) * 2.4;
+  const scoutBonus = (scoutingLv - 1) * 2.2;
 
-  for (let i = 0; i < 6; i++) {
-    const isPitcher = i < 3;
+  for (let i = 0; i < 10; i++) {
+    const isPitcher = i < 5;
     const primaryPosition: Position = isPitcher ? 'P' : rng.pick(['1B', '3B', 'LF', 'RF', 'CF']);
     const age = rng.int(25, 32);
-    const baseAbility = clamp(Math.round(rng.normal(67 + scoutBonus, 7.5)), 54, 84);
+    const baseAbility = clamp(Math.round(rng.normal(66 + scoutBonus, 7.2)), 52, 82);
     const id = `FR_${state.year}_${nonce}_${i + 1}_${rng.int(100, 999)}`;
     const name = generateUniqueName(rng, true, state.players, usedNames);
     const player = buildGeneratedPlayer({
@@ -436,10 +531,10 @@ export function generateForeignCandidates(
     player.salary = Math.round((signingFee * 0.75) / 500) * 500;
 
     const scoutReport = isPitcher
-      ? player.pitcher!.velocity >= 155
-        ? '155km超の剛速球が武器の即戦力助っ人'
+      ? player.pitcher!.velocity >= 154
+        ? '154km超の剛速球が武器の即戦力助っ人'
         : '変化球と安定感で試合を作れる優良外国人'
-      : player.batter.power >= 80
+      : player.batter.power >= 78
         ? '一発長打で流れを変える大砲候補'
         : '広角に打ち分けるバランスの良い中軸候補';
 
@@ -520,7 +615,7 @@ export function ensureOffseasonState(state: GameState, forceRebuildForOffseason 
   const scoutingLv = userTeam?.facilities.scouting ?? 1;
 
   const isOff = state.phase === 'OFF_SEASON';
-  const draftProspects = isOff ? generateDraftProspects(state, rng, 48) : [];
+  const draftProspects = isOff ? generateDraftProspects(state, rng, 64) : [];
 
   // 自球団の契約更改リスト
   const contracts: Record<string, ContractOfferState> = {};
@@ -1005,6 +1100,10 @@ export function signFreeAgentPlayer(
   state: GameState,
   playerId: string,
 ): { ok: boolean; message: string } {
+  const deadline = getAcquisitionDeadlineStatus(state);
+  if (!deadline.allowed) {
+    return { ok: false, message: deadline.reason ?? '補強期限を過ぎているため獲得できません' };
+  }
   const off = ensureOffseasonState(state);
   const player = state.players[playerId];
   if (!player || player.teamId !== null || !off.freeAgentPoolIds.includes(playerId)) {
@@ -1091,6 +1190,14 @@ export function executeTradeProposal(
   targetTeamId: string,
   targetPlayerId: string,
 ): { ok: boolean; accepted: boolean; message: string } {
+  const deadline = getAcquisitionDeadlineStatus(state);
+  if (!deadline.allowed) {
+    return {
+      ok: false,
+      accepted: false,
+      message: deadline.reason ?? '補強期限（7月31日）を過ぎているためトレードできません',
+    };
+  }
   if (offerPlayerIds.length === 0 || offerPlayerIds.length > 2) {
     return { ok: false, accepted: false, message: '放出選手は1〜2名選択してください' };
   }
@@ -1172,6 +1279,13 @@ export function signForeignCandidate(
   state: GameState,
   candidateId: string,
 ): { ok: boolean; message: string } {
+  const deadline = getAcquisitionDeadlineStatus(state);
+  if (!deadline.allowed) {
+    return {
+      ok: false,
+      message: deadline.reason ?? '補強期限（7月31日）を過ぎているため新外国人を獲得できません',
+    };
+  }
   const off = ensureOffseasonState(state);
   const team = state.teams[state.userTeamId];
   if (isInDeficitPenalty(team)) {
@@ -1204,6 +1318,13 @@ export function signForeignCandidate(
 }
 
 export function refreshForeignCandidates(state: GameState): { ok: boolean; message: string } {
+  const deadline = getAcquisitionDeadlineStatus(state);
+  if (!deadline.allowed) {
+    return {
+      ok: false,
+      message: deadline.reason ?? '補強期限（7月31日）を過ぎているため現地視察はできません',
+    };
+  }
   const off = ensureOffseasonState(state);
   const team = state.teams[state.userTeamId];
   if (team.finance.funds < FOREIGN_SCOUT_REFRESH_COST) {
@@ -1219,7 +1340,7 @@ export function refreshForeignCandidates(state: GameState): { ok: boolean; messa
     rng.int(1, 999),
   );
   state.seed = rng.getSeed();
-  return { ok: true, message: '新たな助っ人外国人候補6名をリストアップしました！' };
+  return { ok: true, message: '新たな助っ人外国人候補10名をリストアップしました！' };
 }
 
 // =========================================================================

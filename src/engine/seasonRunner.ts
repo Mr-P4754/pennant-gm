@@ -21,8 +21,10 @@ import { applyBoxScoreToPlayers, MatchSession } from './matchEngine';
 import {
   ensureOffseasonState,
   finishDraftConference,
+  getAcquisitionDeadlineStatus,
   renewAllRemainingContracts,
 } from './offseason';
+import { evaluatePlayerPotentialsAfterGame, expirePotentialsOnSeasonEnd } from './potential';
 import {
   computeSeasonAwards,
   processOffseasonAutoRetirements,
@@ -127,6 +129,7 @@ function simulateSingleScheduleGame(
 
   applyBoxScoreToPlayers(box, state.players, !isPostseason);
   checkPostMatchAbilityGains(state, box, rng, (item) => pushNews(state, item));
+  evaluatePlayerPotentialsAfterGame(state, box, rng, (item) => pushNews(state, item));
   recordHomeGameRevenue(homeTeam, attendance, state.config.gamesPerSeason);
 
   return box;
@@ -434,8 +437,22 @@ export function advanceOneDay(inputState: GameState): SimStepResult {
       newBoxScores.push(box);
     }
 
+    const wasDeadlineOpen = getAcquisitionDeadlineStatus(state).allowed;
     updateDailyConditions(state, rng, todaysGames[0]?.dateLabel ?? `${state.year}年`);
     state.currentDateIndex += 1;
+
+    if (wasDeadlineOpen && !getAcquisitionDeadlineStatus(state).allowed) {
+      pushNews(state, {
+        year: state.year,
+        dateLabel: todaysGames[0]?.dateLabel ?? '7/31',
+        category: 'SYSTEM',
+        title: '【補強期限終了】今季のトレード・新外国人獲得期限が終了しました',
+        detail:
+          state.config.gamesPerSeason === 143
+            ? '7月31日をもって今季のトレードおよび新外国人・自由契約の獲得は締め切られました。'
+            : '7月31日相当の補強期限（45試合消化）を過ぎたため、今季の補強は締め切られました。',
+      });
+    }
 
     // 公式戦全日程終了チェック
     const remainingRegular = state.schedule.some(
@@ -504,8 +521,22 @@ function advanceOneDayInPlace(state: GameState, rng: PRNG): GameBoxScore[] {
       newBoxScores.push(box);
     }
 
+    const wasDeadlineOpen = getAcquisitionDeadlineStatus(state).allowed;
     updateDailyConditions(state, rng, todaysGames[0]?.dateLabel ?? `${state.year}年`);
     state.currentDateIndex += 1;
+
+    if (wasDeadlineOpen && !getAcquisitionDeadlineStatus(state).allowed) {
+      pushNews(state, {
+        year: state.year,
+        dateLabel: todaysGames[0]?.dateLabel ?? '7/31',
+        category: 'SYSTEM',
+        title: '【補強期限終了】今季のトレード・新外国人獲得期限が終了しました',
+        detail:
+          state.config.gamesPerSeason === 143
+            ? '7月31日をもって今季のトレードおよび新外国人・自由契約の獲得は締め切られました。'
+            : '7月31日相当の補強期限（45試合消化）を過ぎたため、今季の補強は締め切られました。',
+      });
+    }
 
     const remainingRegular = state.schedule.some(
       (g) => !g.played && (g.gameType === 'REGULAR' || g.gameType === 'INTERLEAGUE'),
@@ -567,6 +598,7 @@ export function startNextSeason(inputState: GameState): GameState {
     // 加齢＆簡易成長/衰え
     player.age += 1;
     player.proYears += 1;
+    expirePotentialsOnSeasonEnd(player);
     player.fatigue = 0;
     player.condition = 0;
     player.seasonStats = createEmptyStatsBundle();
@@ -851,6 +883,7 @@ export function commitLiveUserMatch(
 
         applyBoxScoreToPlayers(userBox, state.players, true);
         checkPostMatchAbilityGains(state, userBox, rng, (item) => pushNews(state, item));
+        evaluatePlayerPotentialsAfterGame(state, userBox, rng, (item) => pushNews(state, item));
         recordHomeGameRevenue(homeTeam, userBox.attendance, state.config.gamesPerSeason);
       } else {
         const box = simulateSingleScheduleGame(state, game, rng, rankMap);
@@ -858,8 +891,22 @@ export function commitLiveUserMatch(
       }
     }
 
+    const wasDeadlineOpen = getAcquisitionDeadlineStatus(state).allowed;
     updateDailyConditions(state, rng, todaysGames[0]?.dateLabel ?? `${state.year}年`);
     state.currentDateIndex += 1;
+
+    if (wasDeadlineOpen && !getAcquisitionDeadlineStatus(state).allowed) {
+      pushNews(state, {
+        year: state.year,
+        dateLabel: todaysGames[0]?.dateLabel ?? '7/31',
+        category: 'SYSTEM',
+        title: '【補強期限終了】今季のトレード・新外国人獲得期限が終了しました',
+        detail:
+          state.config.gamesPerSeason === 143
+            ? '7月31日をもって今季のトレードおよび新外国人・自由契約の獲得は締め切られました。'
+            : '7月31日相当の補強期限（45試合消化）を過ぎたため、今季の補強は締め切られました。',
+      });
+    }
 
     const remainingRegular = state.schedule.some(
       (g) => !g.played && (g.gameType === 'REGULAR' || g.gameType === 'INTERLEAGUE'),

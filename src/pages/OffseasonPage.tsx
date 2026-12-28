@@ -2,6 +2,7 @@ import { useMemo, useState } from 'react';
 import {
   ArrowLeftRight,
   ArrowRight,
+  CalendarX2,
   CheckCircle2,
   Globe2,
   Lock,
@@ -9,22 +10,30 @@ import {
   RefreshCw,
   ShieldAlert,
   Sparkles,
+  UserCheck,
   UserMinus,
   Users,
 } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { TeamChip } from '../components/common/RankBadge';
 import {
+  PlayerMarketBrowser,
+  type MarketRowItem,
+} from '../components/offseason/PlayerMarketBrowser';
+import {
   GrowthPhaseBadge,
   PlayerNamePlate,
   PowerproRankLetter,
-  PowerproRankValue,
 } from '../components/player/PowerproVisuals';
-import { getTeamPlayers } from '../engine/aiManager';
+import {
+  getIchiGunForeignStatus,
+  getTeamPlayers,
+  MAX_ICHI_GUN_FOREIGN_BY_ROLE,
+  MAX_ICHI_GUN_FOREIGN_TOTAL,
+} from '../engine/aiManager';
 import { isInDeficitPenalty } from '../engine/finance';
 import {
   checkWinterLeagueEligibility,
-  GROWTH_TYPE_LABELS,
   MAX_WINTER_LEAGUE_PER_YEAR,
   WINTER_LEAGUES,
 } from '../engine/growth';
@@ -34,6 +43,7 @@ import {
   ensureOffseasonState,
   evaluateTradeValue,
   FOREIGN_SCOUT_REFRESH_COST,
+  getAcquisitionDeadlineStatus,
   OFFSEASON_STAGE_META,
   OFFSEASON_STAGE_ORDER,
 } from '../engine/offseason';
@@ -43,14 +53,10 @@ import {
   formatEra,
   formatMoney,
   getShortPlayerName,
-  isOutfieldPosition,
-  PITCH_LABELS,
-  POSITION_LABELS,
 } from '../engine/rank';
 import { useGameStore } from '../store/useGameStore';
 import { useUIStore } from '../store/useUIStore';
 import type { DraftProspect } from '../types/game';
-import type { Position } from '../types/player';
 import type { WinterLeagueId } from '../types/team';
 
 const ORIGIN_LABELS: Record<DraftProspect['origin'], string> = {
@@ -66,13 +72,7 @@ const GRADE_STYLE: Record<DraftProspect['scoutGrade'], string> = {
   C: 'border-sky-400/60 bg-sky-500/15 text-sky-200',
 };
 
-function matchesPosFilter(pos: Position, filter: 'ALL' | 'P' | 'C' | 'IF' | 'OF'): boolean {
-  if (filter === 'ALL') return true;
-  if (filter === 'P') return pos === 'P';
-  if (filter === 'C') return pos === 'C';
-  if (filter === 'IF') return pos === '1B' || pos === '2B' || pos === '3B' || pos === 'SS';
-  return pos === 'LF' || pos === 'CF' || pos === 'RF';
-}
+const GRADE_RANK: Record<DraftProspect['scoutGrade'], number> = { S: 0, A: 1, B: 2, C: 3 };
 
 export function OffseasonPage() {
   const {
@@ -96,9 +96,8 @@ export function OffseasonPage() {
   const openPlayerModal = useUIStore((s) => s.openPlayerModal);
   const navigate = useNavigate();
 
-  // シーズン中補強モード用タブ（オフシーズン中は不可逆ステージで制御するため不使用）
-  const [inSeasonTab, setInSeasonTab] = useState<'TRADE' | 'FOREIGN'>('TRADE');
-  const [draftPosFilter, setDraftPosFilter] = useState<'ALL' | 'P' | 'C' | 'IF' | 'OF'>('ALL');
+  // シーズン中（ストーブリーグ前）の3分離タブ：トレード / 外国人獲得 / 自由契約獲得
+  const [inSeasonTab, setInSeasonTab] = useState<'TRADE' | 'FOREIGN' | 'FREE_AGENTS'>('TRADE');
   const [contractMultipliers, setContractMultipliers] = useState<Record<string, number>>({});
   const [faMultipliers, setFaMultipliers] = useState<Record<string, number>>({});
   const [selectedLeagueId, setSelectedLeagueId] = useState<WinterLeagueId>('ASIA');
@@ -119,10 +118,26 @@ export function OffseasonPage() {
   const userTeam = game.teams[game.userTeamId];
   const off = game.offseason ?? ensureOffseasonState(structuredClone(game));
   const inDeficit = isInDeficitPenalty(userTeam);
+  const deadline = getAcquisitionDeadlineStatus(game);
+  const foreignStatus = getIchiGunForeignStatus(userTeam.id, game.players);
+
   const userRoster = getTeamPlayers(userTeam.id, game.players).sort(
     (a, b) => calcPlayerOverall(b) - calcPlayerOverall(a),
   );
   const scoutingLv = userTeam.facilities.scouting;
+
+  // 自球団ポジション人数内訳（パワプロ風ドラフト上部バー用）
+  const posCounts = {
+    P: userRoster.filter((p) => p.primaryPosition === 'P').length,
+    C: userRoster.filter((p) => p.primaryPosition === 'C').length,
+    '1B': userRoster.filter((p) => p.primaryPosition === '1B').length,
+    '2B': userRoster.filter((p) => p.primaryPosition === '2B').length,
+    '3B': userRoster.filter((p) => p.primaryPosition === '3B').length,
+    SS: userRoster.filter((p) => p.primaryPosition === 'SS').length,
+    OF: userRoster.filter(
+      (p) => p.primaryPosition === 'LF' || p.primaryPosition === 'CF' || p.primaryPosition === 'RF',
+    ).length,
+  };
 
   const activeTradeTeamId = otherTeamIds.includes(tradeTeamId) ? tradeTeamId : (otherTeamIds[0] ?? '');
   const oppRoster = activeTradeTeamId
@@ -171,9 +186,16 @@ export function OffseasonPage() {
     showToast(msg);
   };
 
-  /** 共通：トレード交渉パネル（シーズン中＆春季キャンプで使用） */
+  /** 共通：トレード交渉パネル（シーズン中 7/31期限内 ＆ 春季キャンプで使用） */
   const renderTradePanel = () => (
     <div className="space-y-3">
+      {!deadline.allowed && (
+        <div className="flex items-center gap-2 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3.5 py-2.5 text-xs font-bold text-rose-200">
+          <CalendarX2 className="h-4 w-4 shrink-0 text-rose-400" />
+          <span>{deadline.reason}</span>
+        </div>
+      )}
+
       <div className="rounded-xl border border-slate-800 bg-slate-900/95 p-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex flex-wrap items-center gap-2 text-xs">
@@ -214,7 +236,7 @@ export function OffseasonPage() {
             )}
             <button
               type="button"
-              disabled={selectedOfferPlayers.length === 0 || !selectedTargetPlayer}
+              disabled={!deadline.allowed || selectedOfferPlayers.length === 0 || !selectedTargetPlayer}
               onClick={async () => {
                 if (!selectedTargetPlayer) return;
                 const res = await proposeTrade(offerIds, activeTradeTeamId, selectedTargetPlayer.id);
@@ -227,7 +249,7 @@ export function OffseasonPage() {
               className="inline-flex h-9 items-center gap-1 rounded-xl bg-emerald-500 px-3.5 text-xs font-black text-slate-950 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
             >
               <ArrowLeftRight className="h-3.5 w-3.5" />
-              トレードを申し込む
+              {deadline.allowed ? 'トレードを申し込む' : '補強期限終了'}
             </button>
           </div>
         </div>
@@ -330,143 +352,523 @@ export function OffseasonPage() {
     </div>
   );
 
-  /** 共通：助っ人外国人スカウトパネル（シーズン中＆12月自由契約・助っ人日程で使用） */
-  const renderForeignPanel = () => (
-    <div className="space-y-3">
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/90 p-3 text-xs">
-        <div>
-          <div className="flex items-center gap-1.5 font-black text-white">
-            <Users className="h-4 w-4 text-sky-400" />
-            助っ人外国人候補（スカウト網 Lv.{scoutingLv}）
+  /** ⑤⑥ 練習画面モデルの一覧表型：外国人選手獲得パネル（シーズン中＆オフ独立日程で共通） */
+  const renderForeignMarketPanel = () => {
+    const items: MarketRowItem[] = off.foreignCandidates.map((cand, idx) => ({
+      id: cand.id,
+      player: cand.player,
+      isCompleted: cand.signed,
+      primarySortScore: idx,
+      costValue: cand.signingFee,
+      subtitle: (
+        <span>
+          海外スカウト報告：<strong>{cand.scoutReport}</strong>（推定年俸 {formatMoney(cand.player.salary)}）
+        </span>
+      ),
+      leftBadge: cand.signed ? (
+        <span className="rounded bg-slate-700 px-1 py-0.5 text-[9px] font-black text-slate-300">
+          済
+        </span>
+      ) : (
+        <PowerproRankLetter value={calcPlayerOverall(cand.player)} />
+      ),
+      rightLabel: cand.signed ? (
+        <span className="text-[10px] font-black text-slate-500">獲得済</span>
+      ) : (
+        <span className="text-[10px] font-black text-amber-300">{formatMoney(cand.signingFee)}</span>
+      ),
+    }));
+
+    return (
+      <div className="space-y-2.5">
+        {!deadline.allowed && (
+          <div className="flex items-center gap-2 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3.5 py-2.5 text-xs font-bold text-rose-200">
+            <CalendarX2 className="h-4 w-4 shrink-0 text-rose-400" />
+            <span>{deadline.reason}</span>
           </div>
-          <p className="mt-0.5 text-[11px] text-slate-400">
-            即戦力助っ人を獲得できます（獲得後は編成の1・2軍タブから登録）。
-          </p>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/90 px-3 py-2 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="inline-flex items-center gap-1 font-black text-white">
+              <Globe2 className="h-4 w-4 text-sky-400" />
+              外国人選手スカウト（網Lv.{scoutingLv}）
+            </span>
+            <span className="rounded-md border border-amber-400/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-black tabular-nums text-amber-200">
+              1軍外国人枠：投{foreignStatus.pitchers}/{MAX_ICHI_GUN_FOREIGN_BY_ROLE}・野
+              {foreignStatus.batters}/{MAX_ICHI_GUN_FOREIGN_BY_ROLE}（計{foreignStatus.total}/
+              {MAX_ICHI_GUN_FOREIGN_TOTAL}）
+            </span>
+          </div>
+          <button
+            type="button"
+            disabled={!deadline.allowed || userTeam.finance.funds < FOREIGN_SCOUT_REFRESH_COST}
+            onClick={async () => {
+              const res = await scoutNewForeignPlayers();
+              notify(res.message);
+            }}
+            className="inline-flex h-7 items-center gap-1 rounded-lg border border-sky-400/50 bg-sky-500/15 px-2.5 text-[11px] font-bold text-sky-200 hover:bg-sky-500/25 disabled:opacity-45"
+          >
+            <RefreshCw className="h-3 w-3" />
+            現地視察更新（{formatMoney(FOREIGN_SCOUT_REFRESH_COST)}）
+          </button>
         </div>
-        <button
-          type="button"
-          disabled={userTeam.finance.funds < FOREIGN_SCOUT_REFRESH_COST}
-          onClick={async () => {
-            const res = await scoutNewForeignPlayers();
-            notify(res.message);
-          }}
-          className="inline-flex h-8 items-center gap-1 rounded-lg border border-sky-400/50 bg-sky-500/15 px-3 text-xs font-bold text-sky-200 hover:bg-sky-500/25 disabled:opacity-50"
-        >
-          <RefreshCw className="h-3.5 w-3.5" />
-          現地視察で更新（{formatMoney(FOREIGN_SCOUT_REFRESH_COST)}）
-        </button>
-      </div>
 
-      <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-3">
-        {off.foreignCandidates.map((cand) => {
-          const p = cand.player;
-          const isP = p.primaryPosition === 'P' && Boolean(p.pitcher);
-          return (
-            <div
-              key={cand.id}
-              className={`flex flex-col justify-between rounded-xl border p-3 text-xs ${
-                cand.signed
-                  ? 'border-slate-800/60 bg-slate-950/50 opacity-55'
-                  : 'border-slate-800 bg-slate-900/90'
-              }`}
-            >
-              <div>
-                <div className="flex items-center justify-between gap-1.5">
-                  <div className="flex items-center gap-1.5 min-w-0">
-                    <PowerproRankLetter value={calcPlayerOverall(p)} />
-                    <PlayerNamePlate player={p} label={p.name} className="px-1.5 py-0.5 text-xs" />
-                  </div>
-                  <span className="text-[10px] font-bold text-slate-400">
-                    {isOutfieldPosition(p.primaryPosition)
-                      ? '外'
-                      : POSITION_LABELS[p.primaryPosition]}
-                    ・{p.age}歳
+        <PlayerMarketBrowser
+          items={items}
+          rightColumnHeader="獲得費"
+          emptyMessage="該当ポジションの外国人候補がいません"
+          renderSelectedAction={(item) => {
+            const cand = off.foreignCandidates.find((c) => c.id === item.id);
+            if (!cand) return null;
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="tabular-nums text-slate-300">
+                  獲得契約金：<strong className="text-amber-300">{formatMoney(cand.signingFee)}</strong>
+                  <span className="ml-2 text-[11px] text-slate-400">
+                    （年俸 {formatMoney(cand.player.salary)}・獲得後は2軍合流）
                   </span>
-                </div>
-                <p className="mt-1.5 text-[11px] text-sky-200">{cand.scoutReport}</p>
-
-                {isP && p.pitcher ? (
-                  <div className="mt-2 grid grid-cols-3 gap-1 text-center tabular-nums">
-                    <div className="rounded bg-slate-950/80 py-1">
-                      <div className="text-[9px] text-slate-400">球速</div>
-                      <div className="font-black text-white">{p.pitcher.velocity}</div>
-                    </div>
-                    <div className="rounded bg-slate-950/80 py-1">
-                      <div className="text-[9px] text-slate-400">コン</div>
-                      <PowerproRankValue value={p.pitcher.control} compact />
-                    </div>
-                    <div className="rounded bg-slate-950/80 py-1">
-                      <div className="text-[9px] text-slate-400">スタ</div>
-                      <PowerproRankValue value={p.pitcher.stamina} compact />
-                    </div>
-                  </div>
-                ) : (
-                  <div className="mt-2 grid grid-cols-5 gap-1 text-center tabular-nums">
-                    {[
-                      ['弾', p.batter.trajectory],
-                      ['ミ', p.batter.contact],
-                      ['パ', p.batter.power],
-                      ['走', p.batter.speed],
-                      ['守', p.batter.fielding],
-                    ].map(([lbl, val]) => (
-                      <div key={lbl as string} className="rounded bg-slate-950/80 py-1">
-                        <div className="text-[9px] text-slate-400">{lbl as string}</div>
-                        {lbl === '弾' ? (
-                          <div className="font-black text-amber-300">{val as number}</div>
-                        ) : (
-                          <PowerproRankLetter value={val as number} />
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-
-              <div className="mt-2.5 border-t border-slate-800 pt-2">
-                <div className="mb-1.5 flex justify-between text-[11px] tabular-nums">
-                  <span className="text-slate-400">獲得費用</span>
-                  <strong className="text-amber-300">{formatMoney(cand.signingFee)}</strong>
                 </div>
                 <button
                   type="button"
-                  disabled={cand.signed || inDeficit || userTeam.finance.funds < cand.signingFee}
+                  disabled={
+                    !deadline.allowed ||
+                    cand.signed ||
+                    inDeficit ||
+                    userTeam.finance.funds < cand.signingFee
+                  }
                   onClick={async () => {
                     const res = await acquireForeignPlayer(cand.id);
                     notify(res.message);
                   }}
-                  className="h-8 w-full rounded-lg bg-emerald-500 text-xs font-black text-slate-950 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 text-xs font-black text-slate-950 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
                 >
-                  {cand.signed ? '獲得済み' : '獲得契約を結ぶ'}
+                  <Users className="h-3.5 w-3.5" />
+                  {cand.signed
+                    ? '獲得済み'
+                    : !deadline.allowed
+                      ? '補強期限終了'
+                      : `${formatMoney(cand.signingFee)}で獲得する`}
                 </button>
               </div>
-            </div>
-          );
-        })}
+            );
+          }}
+        />
       </div>
-    </div>
-  );
+    );
+  };
+
+  /** ⑤⑥ 練習画面モデルの一覧表型：自由契約選手獲得パネル（独立） */
+  const renderFreeAgentsMarketPanel = () => {
+    const poolPlayers = off.freeAgentPoolIds
+      .map((pid) => game.players[pid])
+      .filter((p): p is NonNullable<typeof p> => Boolean(p && p.teamId === null && !p.isRetired));
+
+    const items: MarketRowItem[] = poolPlayers.map((p, idx) => {
+      const cost = Math.max(500, Math.min(p.salary, 1500));
+      return {
+        id: p.id,
+        player: p,
+        isCompleted: false,
+        primarySortScore: idx,
+        costValue: cost,
+        subtitle: (
+          <span>
+            戦力外・トライアウト市場選手（プロ{p.proYears}年目・格安契約で獲得可能）
+          </span>
+        ),
+        leftBadge: <PowerproRankLetter value={calcPlayerOverall(p)} />,
+        rightLabel: <span className="text-[10px] font-black text-sky-300">{formatMoney(cost)}</span>,
+      };
+    });
+
+    return (
+      <div className="space-y-2.5">
+        {!deadline.allowed && (
+          <div className="flex items-center gap-2 rounded-xl border border-rose-500/45 bg-rose-500/15 px-3.5 py-2.5 text-xs font-bold text-rose-200">
+            <CalendarX2 className="h-4 w-4 shrink-0 text-rose-400" />
+            <span>{deadline.reason}</span>
+          </div>
+        )}
+
+        <div className="rounded-xl border border-slate-800 bg-slate-900/90 px-3 py-2 text-xs text-slate-300">
+          <strong className="text-white">自由契約・トライアウト選手獲得：</strong>
+          他球団の戦力外選手（{poolPlayers.length}名）を格安年俸で即戦力・控え補強できます。
+        </div>
+
+        <PlayerMarketBrowser
+          items={items}
+          rightColumnHeader="獲得額"
+          onOpenDetail={openPlayerModal}
+          showAvailableOnlyToggle={false}
+          emptyMessage="現在、自由契約市場に獲得可能な選手はいません（オフの契約更改後に追加されます）"
+          renderSelectedAction={(item) => {
+            const p = item.player;
+            const cost = Math.max(500, Math.min(p.salary, 1500));
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="tabular-nums text-slate-300">
+                  獲得年俸：<strong className="text-sky-300">{formatMoney(cost)}</strong>
+                  <span className="ml-2 text-[11px] text-slate-400">（即座に自球団へ入団）</span>
+                </div>
+                <button
+                  type="button"
+                  disabled={!deadline.allowed || userTeam.finance.funds < cost}
+                  onClick={async () => {
+                    const res = await acquireFreeAgent(p.id);
+                    notify(res.message);
+                  }}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-sky-500 px-3.5 text-xs font-black text-slate-950 hover:bg-sky-400 disabled:bg-slate-800 disabled:text-slate-500"
+                >
+                  <UserCheck className="h-3.5 w-3.5" />
+                  {!deadline.allowed ? '補強期限終了' : `${formatMoney(cost)}で獲得する`}
+                </button>
+              </div>
+            );
+          }}
+        />
+      </div>
+    );
+  };
+
+  /** ⑤⑥ 練習画面モデルの一覧表型：FA交渉パネル（独立） */
+  const renderFaMarketPanel = () => {
+    const items: MarketRowItem[] = off.faMarket
+      .map((fa) => {
+        const p = game.players[fa.playerId];
+        if (!p) return null;
+        const fromTeam = game.teams[fa.fromTeamId];
+        const signedTeam = fa.signedByTeamId ? game.teams[fa.signedByTeamId] : null;
+        const rankCls =
+          fa.rank === 'A'
+            ? 'bg-rose-500/25 text-rose-200 border-rose-400/60'
+            : fa.rank === 'B'
+              ? 'bg-amber-500/25 text-amber-200 border-amber-400/60'
+              : 'bg-emerald-500/25 text-emerald-200 border-emerald-400/60';
+        const row: MarketRowItem = {
+          id: fa.playerId,
+          player: p,
+          isCompleted: Boolean(fa.signedByTeamId),
+          primarySortScore: fa.rank === 'A' ? 0 : fa.rank === 'B' ? 1 : 2,
+          costValue: fa.demandedSalary + fa.compensationFee,
+          subtitle: (
+            <span>
+              元所属：<strong>{fromTeam?.name ?? '-'}</strong> ・ FAランク
+              <strong className="mx-0.5 text-amber-300">{fa.rank}</strong>
+              {fa.compensationFee > 0
+                ? `（金銭補償 ${formatMoney(fa.compensationFee)}）`
+                : '（補償不要）'}
+            </span>
+          ),
+          leftBadge: (
+            <span className={`rounded border px-1 py-0.5 text-[9px] font-black ${rankCls}`}>
+              FA-{fa.rank}
+            </span>
+          ),
+          rightLabel: signedTeam ? (
+            <span className="text-[10px] font-black text-sky-300">{signedTeam.shortName}済</span>
+          ) : (
+            <span className="text-[10px] font-black text-amber-300">
+              {formatMoney(fa.demandedSalary)}
+            </span>
+          ),
+        };
+        return row;
+      })
+      .filter((x): x is MarketRowItem => x !== null);
+
+    return (
+      <div className="space-y-2.5">
+        <div className="rounded-xl border border-slate-800 bg-slate-900/90 px-3 py-2 text-xs text-slate-300">
+          <strong className="text-white">FA交渉（11月下旬）：</strong>
+          A/Bランク獲得時は元球団へ金銭補償が発生します。日程を次へ進めると未契約FAは他球団へ確定します。
+        </div>
+
+        <PlayerMarketBrowser
+          items={items}
+          rightColumnHeader="要求年俸"
+          onOpenDetail={openPlayerModal}
+          emptyMessage="FA宣言選手はいません"
+          renderSelectedAction={(item) => {
+            const fa = off.faMarket.find((f) => f.playerId === item.id);
+            if (!fa) return null;
+            if (fa.signedByTeamId) {
+              return (
+                <div className="text-xs font-black text-sky-300">
+                  ✓ 契約確定：{game.teams[fa.signedByTeamId]?.name}
+                </div>
+              );
+            }
+            const mult = faMultipliers[fa.playerId] ?? 1.0;
+            const offer = Math.round((fa.demandedSalary * mult) / 100) * 100;
+            const totalCost = offer + fa.compensationFee;
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <span className="text-[11px] text-slate-400">提示条件:</span>
+                  {[
+                    { m: 1.0, label: '標準' },
+                    { m: 1.15, label: '+15%' },
+                    { m: 1.3, label: '+30%本気' },
+                  ].map((opt) => (
+                    <button
+                      key={opt.label}
+                      type="button"
+                      onClick={() =>
+                        setFaMultipliers((prev) => ({ ...prev, [fa.playerId]: opt.m }))
+                      }
+                      className={`h-7 rounded-md px-2 text-[10px] font-black ${
+                        mult === opt.m
+                          ? 'bg-sky-500 text-slate-950'
+                          : 'bg-slate-800 text-slate-300 hover:bg-slate-700'
+                      }`}
+                    >
+                      {opt.label}
+                    </button>
+                  ))}
+                </div>
+                <button
+                  type="button"
+                  disabled={inDeficit || userTeam.finance.funds < totalCost}
+                  onClick={async () => {
+                    const res = await offerFaContract(fa.playerId, offer);
+                    notify(res.message);
+                  }}
+                  className="h-8 rounded-lg bg-emerald-500 px-3.5 text-xs font-black text-slate-950 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
+                >
+                  計{formatMoney(totalCost)}で交渉する
+                </button>
+              </div>
+            );
+          }}
+        />
+      </div>
+    );
+  };
+
+  /** ④ パワプロ風ドラフト会議パネル（資金バー・自チームポジション内訳・64名一覧表＆上部詳細） */
+  const renderDraftPanel = () => {
+    const signingBonus = DRAFT_SIGNING_BONUSES[off.draftRound] ?? 1500;
+    const remainingFunds = userTeam.finance.funds - (off.draftCompleted ? 0 : signingBonus);
+    const remainingCount = off.draftProspects.filter((pr) => !pr.draftedByTeamId).length;
+    const sCount = off.draftProspects.filter((pr) => pr.scoutGrade === 'S').length;
+
+    const items: MarketRowItem[] = off.draftProspects.map((pr) => {
+      const draftedTeam = pr.draftedByTeamId ? game.teams[pr.draftedByTeamId] : null;
+      return {
+        id: pr.id,
+        player: pr.player,
+        isCompleted: Boolean(draftedTeam),
+        primarySortScore: GRADE_RANK[pr.scoutGrade],
+        costValue: pr.player.salary,
+        showGrowthType: scoutingLv >= 3,
+        showAbilityType: scoutingLv >= 2,
+        subtitle: (
+          <div className="flex flex-wrap items-center justify-between gap-1">
+            <span>
+              {ORIGIN_LABELS[pr.origin]}・<strong>「{pr.nickname}」</strong>
+            </span>
+            <span className="text-[10px] text-slate-400">
+              {scoutingLv < 2
+                ? '※スカウト網Lv2で能力タイプ・Lv3で成長タイプ開示'
+                : scoutingLv < 3
+                  ? '※スカウト網Lv3で成長タイプ開示'
+                  : '✓ スカウト網Lv3+ 完全調査済'}
+            </span>
+          </div>
+        ),
+        leftBadge: draftedTeam ? (
+          <span className="rounded bg-slate-700 px-1 py-0.5 text-[9px] font-black text-slate-200">
+            済
+          </span>
+        ) : (
+          <span
+            className={`rounded border px-1 py-0.5 text-[9px] font-black ${GRADE_STYLE[pr.scoutGrade]}`}
+          >
+            {pr.scoutGrade}
+          </span>
+        ),
+        rightLabel: draftedTeam ? (
+          <span className="inline-flex items-center gap-0.5 text-[10px] font-black text-slate-300">
+            <span>{pr.draftRound}位</span>
+            <span
+              className="rounded px-1 text-[9px] font-black text-white"
+              style={{ backgroundColor: draftedTeam.primaryColor }}
+            >
+              {draftedTeam.shortName}
+            </span>
+          </span>
+        ) : (
+          <span className="text-[10px] font-bold text-slate-300">{ORIGIN_LABELS[pr.origin]}</span>
+        ),
+      };
+    });
+
+    return (
+      <div className="space-y-2.5">
+        {/* パワプロ再現：資金 − 契約金 ＝ 残金 ＆ 候補残数バー */}
+        <div className="rounded-xl border border-amber-400/45 bg-gradient-to-r from-amber-500/15 via-slate-900 to-slate-950 p-2.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2 font-black tabular-nums">
+              <span className="rounded-lg bg-amber-400 px-2 py-0.5 text-slate-950">
+                {off.draftCompleted ? 'ドラフト完了' : `第${off.draftRound}巡選択`}
+              </span>
+              <span className="text-slate-200">
+                資金 {formatMoney(userTeam.finance.funds)}
+                {!off.draftCompleted && (
+                  <>
+                    {' '}− 契約金 <span className="text-rose-300">{formatMoney(signingBonus)}</span> ＝{' '}
+                    <span className={remainingFunds < 0 ? 'text-red-400' : 'text-emerald-300'}>
+                      残 {formatMoney(remainingFunds)}
+                    </span>
+                  </>
+                )}
+              </span>
+            </div>
+            <div className="flex items-center gap-2">
+              <span className="rounded bg-slate-800 px-2 py-0.5 text-[11px] font-black tabular-nums text-sky-200">
+                候補 {remainingCount}/{off.draftProspects.length}人（評価S:{sCount}）
+              </span>
+              {!off.draftCompleted && (
+                <button
+                  type="button"
+                  onClick={async () => {
+                    await finishDraft();
+                    notify('ドラフト会議の選択を終了しました');
+                  }}
+                  className="h-7 rounded-lg border border-slate-600 bg-slate-900 px-2.5 text-[11px] font-bold text-slate-200 hover:border-amber-400"
+                >
+                  選択終了
+                </button>
+              )}
+            </div>
+          </div>
+
+          {/* パワプロ再現：自球団のポジション別現在人数バー */}
+          <div className="mt-2 flex flex-wrap items-center gap-1 border-t border-slate-800/90 pt-2 text-[10px] font-black tabular-nums">
+            <span className="rounded bg-slate-800 px-1.5 py-0.5 text-white">
+              自球団 計{userRoster.length}/70人
+            </span>
+            <span className="rounded bg-rose-500/25 px-1.5 py-0.5 text-rose-200">
+              投 {posCounts.P}
+            </span>
+            <span className="rounded bg-sky-500/25 px-1.5 py-0.5 text-sky-200">
+              捕 {posCounts.C}
+            </span>
+            <span className="rounded bg-amber-500/25 px-1.5 py-0.5 text-amber-200">
+              一 {posCounts['1B']}
+            </span>
+            <span className="rounded bg-amber-500/25 px-1.5 py-0.5 text-amber-200">
+              二 {posCounts['2B']}
+            </span>
+            <span className="rounded bg-amber-500/25 px-1.5 py-0.5 text-amber-200">
+              三 {posCounts['3B']}
+            </span>
+            <span className="rounded bg-amber-500/25 px-1.5 py-0.5 text-amber-200">
+              遊 {posCounts.SS}
+            </span>
+            <span className="rounded bg-emerald-500/25 px-1.5 py-0.5 text-emerald-200">
+              外 {posCounts.OF}
+            </span>
+          </div>
+        </div>
+
+        {off.draftLog.length > 0 && (
+          <div className="space-y-0.5 rounded-xl border border-slate-800 bg-slate-950/75 px-3 py-2 text-[11px]">
+            {off.draftLog.slice(0, 3).map((line, i) => (
+              <div key={i} className={i === 0 ? 'font-black text-emerald-300' : 'text-slate-400'}>
+                {line}
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* パワプロ式一覧表＆上部詳細プレビュー（2ステップ指名） */}
+        <PlayerMarketBrowser
+          items={items}
+          rightColumnHeader="出身/済"
+          listHeightClass="max-h-[430px]"
+          renderSelectedAction={(item) => {
+            const pr = off.draftProspects.find((x) => x.id === item.id);
+            if (!pr) return null;
+            const draftedTeam = pr.draftedByTeamId ? game.teams[pr.draftedByTeamId] : null;
+            if (draftedTeam) {
+              return (
+                <div className="flex items-center justify-between text-xs">
+                  <span className="font-bold text-slate-400">
+                    {pr.draftRound}位指名済み
+                  </span>
+                  <TeamChip
+                    shortName={draftedTeam.shortName}
+                    color={draftedTeam.primaryColor}
+                    name={draftedTeam.name}
+                  />
+                </div>
+              );
+            }
+            return (
+              <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                <span className="text-[11px] text-slate-300">
+                  {off.draftRound === 1
+                    ? '1巡目は12球団同時入札（競合時は抽選・外れ1位再指名可）'
+                    : `${off.draftRound}巡目ウェーバー指名（契約金 ${formatMoney(signingBonus)}）`}
+                </span>
+                <button
+                  type="button"
+                  disabled={off.draftCompleted}
+                  onClick={async () => {
+                    const res = await draftPick(pr.id);
+                    notify(res.message);
+                  }}
+                  className="h-8 rounded-lg bg-emerald-500 px-4 text-xs font-black text-slate-950 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
+                >
+                  {off.draftCompleted
+                    ? 'ドラフト終了'
+                    : off.draftRound === 1
+                      ? 'この選手を1位入札する'
+                      : `この選手を${off.draftRound}位指名する`}
+                </button>
+              </div>
+            );
+          }}
+        />
+      </div>
+    );
+  };
 
   return (
-    <div className="space-y-4">
+    <div className="space-y-3.5">
       {/* ヘッダー帯 */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-slate-900/90 p-3.5 sm:p-4">
+      <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-slate-800 bg-slate-900/90 p-3 sm:p-4">
         <div>
           <div className="flex flex-wrap items-center gap-2">
             <h1 className="text-base font-black text-white sm:text-xl">
               {isOffseason
-                ? `${game.year}年 ストーブリーグ（不可逆スケジュール進行）`
-                : 'シーズン中 フロント補強（トレード・助っ人）'}
+                ? `${game.year}年 ストーブリーグ（不可逆日程進行）`
+                : 'シーズン中 フロント補強'}
             </h1>
             <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-[11px] font-bold text-slate-300 tabular-nums">
               支配下 {userRoster.length}名
             </span>
+            {!isOffseason && (
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[11px] font-black ${
+                  deadline.allowed
+                    ? 'bg-emerald-500/20 text-emerald-300'
+                    : 'bg-rose-500/20 text-rose-300'
+                }`}
+              >
+                {deadline.deadlineLabel}
+              </span>
+            )}
           </div>
           <p className="mt-0.5 text-xs text-slate-400 tabular-nums">
             保有資金：
             <strong className={userTeam.finance.funds < 0 ? 'text-red-400' : 'text-emerald-300'}>
               {formatMoney(userTeam.finance.funds)}
-            </strong>
-            {' '}・ スカウト網 Lv.{scoutingLv}
+            </strong>{' '}
+            ・ スカウト網 Lv.{scoutingLv} ・ 1軍外国人枠 {foreignStatus.total}/
+            {MAX_ICHI_GUN_FOREIGN_TOTAL}（投{foreignStatus.pitchers}/野{foreignStatus.batters}）
           </p>
         </div>
 
@@ -479,10 +881,10 @@ export function OffseasonPage() {
               const res = await advanceStoveLeagueStage();
               notify(res.message);
             }}
-            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-amber-400 px-4 py-2 text-xs font-black text-slate-950 shadow-lg shadow-amber-400/20 hover:bg-amber-300 disabled:opacity-50 sm:text-sm"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-amber-400 px-3.5 py-2 text-xs font-black text-slate-950 shadow-lg shadow-amber-400/20 hover:bg-amber-300 disabled:opacity-50 sm:text-sm"
           >
             <span>
-              次へ進む：{nextMeta.dateLabel}「{nextMeta.shortLabel}」
+              次へ：{nextMeta.dateLabel}「{nextMeta.shortLabel}」
             </span>
             <ArrowRight className="h-4 w-4" />
           </button>
@@ -495,7 +897,7 @@ export function OffseasonPage() {
               showToast(`${game.year + 1}年シーズンが開幕しました！`);
               navigate('/home');
             }}
-            className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-emerald-500 px-5 py-2 text-xs font-black text-slate-950 shadow-lg shadow-emerald-500/20 hover:bg-emerald-400 disabled:opacity-50 sm:text-sm"
+            className="inline-flex min-h-[40px] items-center gap-1.5 rounded-xl bg-emerald-500 px-4 py-2 text-xs font-black text-slate-950 shadow-lg shadow-emerald-500/20 hover:bg-emerald-400 disabled:opacity-50 sm:text-sm"
           >
             <Sparkles className="h-4 w-4" />
             {game.year + 1}年シーズン開幕！
@@ -503,10 +905,10 @@ export function OffseasonPage() {
         ) : null}
       </div>
 
-      {/* ① オフシーズン中のみ：パワプロ式・不可逆ストーブリーグ日程ステッパー */}
+      {/* オフシーズン：パワプロ式7ステージ不可逆日程ステッパー（FA・自由契約・外国人を完全分離） */}
       {isOffseason && (
-        <section className="rounded-2xl border border-slate-800 bg-slate-950/85 p-3">
-          <div className="grid grid-cols-3 gap-1.5 sm:grid-cols-6">
+        <section className="rounded-2xl border border-slate-800 bg-slate-950/85 p-2.5">
+          <div className="grid grid-cols-4 gap-1 sm:grid-cols-7">
             {OFFSEASON_STAGE_ORDER.map((st, idx) => {
               const meta = OFFSEASON_STAGE_META[st];
               const isDone = idx < currentStageIdx;
@@ -514,7 +916,7 @@ export function OffseasonPage() {
               return (
                 <div
                   key={st}
-                  className={`rounded-xl border px-2 py-1.5 text-center transition ${
+                  className={`rounded-lg border px-1.5 py-1 text-center transition ${
                     isCurrent
                       ? 'border-emerald-400 bg-emerald-500/20 text-white ring-1 ring-emerald-400'
                       : isDone
@@ -522,299 +924,83 @@ export function OffseasonPage() {
                         : 'border-slate-800/70 bg-slate-950/60 text-slate-500 opacity-70'
                   }`}
                 >
-                  <div className="flex items-center justify-center gap-1 text-[9px] font-bold">
+                  <div className="flex items-center justify-center gap-0.5 text-[9px] font-bold">
                     {isDone ? (
-                      <CheckCircle2 className="h-3 w-3 text-emerald-400" />
+                      <CheckCircle2 className="h-2.5 w-2.5 text-emerald-400" />
                     ) : !isCurrent ? (
                       <Lock className="h-2.5 w-2.5 text-slate-500" />
                     ) : null}
                     <span>{meta.dateLabel}</span>
                   </div>
-                  <div className="mt-0.5 truncate text-[11px] font-black">{meta.shortLabel}</div>
+                  <div className="mt-0.5 truncate text-[10px] font-black">{meta.shortLabel}</div>
                 </div>
               );
             })}
           </div>
-          <div className="mt-2 flex flex-wrap items-center justify-between gap-2 border-t border-slate-800/80 pt-2 text-[11px]">
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 border-t border-slate-800/80 pt-1.5 text-[11px]">
             <span className="font-bold text-emerald-300">
-              現在日程：{currentMeta.dateLabel}「{currentMeta.title}」
+              現在：{currentMeta.dateLabel}「{currentMeta.title}」
             </span>
             <span className="text-slate-400">
-              {currentMeta.desc}（※日程を進めると前のイベントには戻れません）
+              {currentMeta.desc}（※進行すると前日程には戻れません）
             </span>
           </div>
         </section>
       )}
 
       {inDeficit && (
-        <div className="flex items-center gap-2 rounded-xl border border-red-500/40 bg-red-500/15 px-3.5 py-2.5 text-xs text-red-200">
+        <div className="flex items-center gap-2 rounded-xl border border-red-500/40 bg-red-500/15 px-3.5 py-2 text-xs text-red-200">
           <ShieldAlert className="h-4 w-4 shrink-0 text-red-400" />
-          <span>赤字ペナルティ中のため、FA獲得・助っ人外国人獲得が制限されています。</span>
+          <span>赤字ペナルティ中のため、FA獲得・外国人獲得が制限されています。</span>
         </div>
       )}
 
       {lastBanner && (
-        <div className="flex items-center gap-2 rounded-xl border border-emerald-400/45 bg-emerald-500/15 px-3.5 py-2.5 text-xs font-bold text-emerald-200">
+        <div className="flex items-center gap-2 rounded-xl border border-emerald-400/45 bg-emerald-500/15 px-3.5 py-2 text-xs font-bold text-emerald-200">
           <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-400" />
           <span>{lastBanner}</span>
         </div>
       )}
 
       {/* ========================================================================
-          シーズン中モード（トレード ＆ 助っ人外国人のみ）
+          シーズン中モード（ストーブリーグ前：トレード / 外国人獲得 / 自由契約獲得の3分離）
          ======================================================================== */}
       {!isOffseason && (
         <div className="space-y-3">
-          <div className="flex gap-1 rounded-xl border border-slate-800 bg-slate-900 p-1">
-            <button
-              type="button"
-              onClick={() => setInSeasonTab('TRADE')}
-              className={`inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-lg text-xs font-black ${
-                inSeasonTab === 'TRADE'
-                  ? 'bg-emerald-500 text-slate-950'
-                  : 'text-slate-300 hover:bg-slate-800'
-              }`}
-            >
-              <ArrowLeftRight className="h-3.5 w-3.5" />
-              トレード交渉
-            </button>
-            <button
-              type="button"
-              onClick={() => setInSeasonTab('FOREIGN')}
-              className={`inline-flex h-8 flex-1 items-center justify-center gap-1 rounded-lg text-xs font-black ${
-                inSeasonTab === 'FOREIGN'
-                  ? 'bg-emerald-500 text-slate-950'
-                  : 'text-slate-300 hover:bg-slate-800'
-              }`}
-            >
-              <Globe2 className="h-3.5 w-3.5" />
-              助っ人外国人獲得
-            </button>
-          </div>
-          {inSeasonTab === 'TRADE' ? renderTradePanel() : renderForeignPanel()}
-        </div>
-      )}
-
-      {/* ========================================================================
-          オフシーズン日程1: 10月下旬 ドラフト会議
-         ======================================================================== */}
-      {isOffseason && currentStage === 'DRAFT' && (
-        <div className="space-y-3">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
-            <div>
-              <div className="font-black text-amber-200">
-                {off.draftCompleted
-                  ? '今年度のドラフト会議は完了しました（「次へ進む」で契約更改へ）'
-                  : `現在：ドラフト ${off.draftRound}巡目（契約金 ${formatMoney(DRAFT_SIGNING_BONUSES[off.draftRound] ?? 1500)}）`}
-              </div>
-              <p className="mt-0.5 text-[11px] text-amber-100/80">
-                {off.draftRound === 1
-                  ? '1巡目は12球団同時入札！他球団と競合すると抽選になります（外れ時は外れ1位を再指名）。'
-                  : '4位・5位指名を行うと、前季Bクラス時に春季キャンプ前で「入団前の急成長」が起きるチャンス！'}
-              </p>
-            </div>
-            {!off.draftCompleted && (
-              <button
-                type="button"
-                onClick={async () => {
-                  await finishDraft();
-                  notify('ドラフト会議の選択を終了しました');
-                }}
-                className="h-8 rounded-lg border border-slate-600 bg-slate-900 px-3 text-xs font-bold text-slate-200 hover:border-amber-400"
-              >
-                選択終了する
-              </button>
-            )}
-          </div>
-
-          {off.draftLog.length > 0 && (
-            <div className="rounded-xl border border-slate-800 bg-slate-950/75 p-2.5 text-[11px] space-y-1">
-              {off.draftLog.slice(0, 4).map((line, i) => (
-                <div key={i} className={i === 0 ? 'font-black text-emerald-300' : 'text-slate-400'}>
-                  {line}
-                </div>
-              ))}
-            </div>
-          )}
-
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="flex gap-1">
-              {(
-                [
-                  ['ALL', '全員'],
-                  ['P', '投手'],
-                  ['C', '捕手'],
-                  ['IF', '内野'],
-                  ['OF', '外野'],
-                ] as const
-              ).map(([val, label]) => (
+          <div className="grid grid-cols-3 gap-1 rounded-xl border border-slate-800 bg-slate-900 p-1">
+            {[
+              { id: 'TRADE' as const, label: 'トレード交渉', icon: ArrowLeftRight },
+              { id: 'FOREIGN' as const, label: '外国人選手獲得', icon: Globe2 },
+              { id: 'FREE_AGENTS' as const, label: '自由契約獲得', icon: UserCheck },
+            ].map((t) => {
+              const Icon = t.icon;
+              return (
                 <button
-                  key={val}
+                  key={t.id}
                   type="button"
-                  onClick={() => setDraftPosFilter(val)}
-                  className={`rounded-lg px-2.5 py-1 text-xs font-black ${
-                    draftPosFilter === val
-                      ? 'bg-sky-500 text-slate-950'
-                      : 'bg-slate-900 text-slate-400 ring-1 ring-slate-800'
+                  onClick={() => setInSeasonTab(t.id)}
+                  className={`inline-flex h-8 items-center justify-center gap-1 rounded-lg text-xs font-black ${
+                    inSeasonTab === t.id
+                      ? 'bg-emerald-500 text-slate-950'
+                      : 'text-slate-300 hover:bg-slate-800'
                   }`}
                 >
-                  {label}
+                  <Icon className="h-3.5 w-3.5" />
+                  <span className="truncate">{t.label}</span>
                 </button>
-              ))}
-            </div>
-            <span className="text-[11px] text-slate-400">
-              {scoutingLv >= 3
-                ? '✓ スカウト網Lv3+：成長タイプ判明中'
-                : '※スカウト網Lv3以上で成長タイプが開示'}
-            </span>
+              );
+            })}
           </div>
-
-          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2 lg:grid-cols-3">
-            {off.draftProspects
-              .filter((pr) => matchesPosFilter(pr.player.primaryPosition, draftPosFilter))
-              .map((pr) => {
-                const p = pr.player;
-                const isP = p.primaryPosition === 'P' && Boolean(p.pitcher);
-                const draftedTeam = pr.draftedByTeamId ? game.teams[pr.draftedByTeamId] : null;
-                const totalBreak = p.pitcher
-                  ? p.pitcher.pitches.reduce((s, x) => s + x.level, 0)
-                  : 0;
-                return (
-                  <div
-                    key={pr.id}
-                    className={`flex flex-col justify-between rounded-xl border p-3 ${
-                      draftedTeam
-                        ? 'border-slate-800/60 bg-slate-950/50 opacity-55'
-                        : 'border-slate-800 bg-slate-900/90'
-                    }`}
-                  >
-                    <div>
-                      <div className="flex items-center justify-between gap-1.5">
-                        <div className="flex items-center gap-1.5 min-w-0">
-                          <span
-                            className={`shrink-0 rounded border px-1.5 py-0.5 text-[10px] font-black ${GRADE_STYLE[pr.scoutGrade]}`}
-                          >
-                            評価{pr.scoutGrade}
-                          </span>
-                          <PlayerNamePlate
-                            player={p}
-                            label={p.name}
-                            className="px-1.5 py-0.5 text-xs"
-                            leading={
-                              <span className="rounded bg-slate-950/55 px-1 text-[9px] font-black text-white">
-                                {isOutfieldPosition(p.primaryPosition)
-                                  ? '外'
-                                  : POSITION_LABELS[p.primaryPosition]}
-                              </span>
-                            }
-                          />
-                        </div>
-                        <span className="shrink-0 text-[10px] font-bold text-slate-400">
-                          {ORIGIN_LABELS[pr.origin]}・{p.age}歳
-                        </span>
-                      </div>
-
-                      <div className="mt-1.5 flex items-center justify-between text-[11px]">
-                        <span className="font-bold text-amber-300">「{pr.nickname}」</span>
-                        <span className="text-[10px] text-slate-400">
-                          {p.throwHand === 'R' ? '右' : '左'}
-                          {p.batHand === 'R' ? '右' : p.batHand === 'L' ? '左' : '両'}
-                          {scoutingLv >= 3 ? ` ・ ${GROWTH_TYPE_LABELS[p.growthType]}` : ''}
-                        </span>
-                      </div>
-
-                      {isP && p.pitcher ? (
-                        <div className="mt-2 space-y-1 text-[11px] tabular-nums">
-                          <div className="grid grid-cols-4 gap-1 text-center">
-                            <div className="rounded bg-slate-950/80 py-1">
-                              <div className="text-[9px] text-slate-400">球速</div>
-                              <div className="font-black text-white">{p.pitcher.velocity}</div>
-                            </div>
-                            <div className="rounded bg-slate-950/80 py-1">
-                              <div className="text-[9px] text-slate-400">コン</div>
-                              <PowerproRankValue value={p.pitcher.control} compact />
-                            </div>
-                            <div className="rounded bg-slate-950/80 py-1">
-                              <div className="text-[9px] text-slate-400">スタ</div>
-                              <PowerproRankValue value={p.pitcher.stamina} compact />
-                            </div>
-                            <div className="rounded bg-slate-950/80 py-1">
-                              <div className="text-[9px] text-slate-400">変化量</div>
-                              <div className="font-black text-sky-300">
-                                {p.pitcher.pitches.length}種/{totalBreak}
-                              </div>
-                            </div>
-                          </div>
-                          <div className="flex flex-wrap gap-1">
-                            {p.pitcher.pitches.map((pt, idx) => (
-                              <span
-                                key={idx}
-                                className="rounded bg-sky-500/15 px-1.5 py-0.5 text-[9px] font-bold text-sky-200"
-                              >
-                                {PITCH_LABELS[pt.type]}Lv{pt.level}
-                              </span>
-                            ))}
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="mt-2 grid grid-cols-6 gap-1 text-center text-[10px] tabular-nums">
-                          {[
-                            ['弾', p.batter.trajectory],
-                            ['ミ', p.batter.contact],
-                            ['パ', p.batter.power],
-                            ['走', p.batter.speed],
-                            ['肩', p.batter.arm],
-                            ['守', p.batter.fielding],
-                          ].map(([lbl, val]) => (
-                            <div key={lbl as string} className="rounded bg-slate-950/80 py-1">
-                              <div className="text-[9px] text-slate-400">{lbl as string}</div>
-                              {lbl === '弾' ? (
-                                <div className="font-black text-amber-300">{val as number}</div>
-                              ) : (
-                                <PowerproRankLetter value={val as number} />
-                              )}
-                            </div>
-                          ))}
-                        </div>
-                      )}
-                    </div>
-
-                    <div className="mt-2.5 border-t border-slate-800 pt-2">
-                      {draftedTeam ? (
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className="font-bold text-slate-400">{pr.draftRound}位指名済</span>
-                          <TeamChip
-                            shortName={draftedTeam.shortName}
-                            color={draftedTeam.primaryColor}
-                            name={draftedTeam.name}
-                          />
-                        </div>
-                      ) : (
-                        <button
-                          type="button"
-                          disabled={off.draftCompleted}
-                          onClick={async () => {
-                            const res = await draftPick(pr.id);
-                            notify(res.message);
-                          }}
-                          className="h-8 w-full rounded-lg bg-emerald-500 text-xs font-black text-slate-950 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
-                        >
-                          {off.draftRound === 1
-                            ? '1位入札する（競合時抽選）'
-                            : `${off.draftRound}位で指名する`}
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                );
-              })}
-          </div>
+          {inSeasonTab === 'TRADE' && renderTradePanel()}
+          {inSeasonTab === 'FOREIGN' && renderForeignMarketPanel()}
+          {inSeasonTab === 'FREE_AGENTS' && renderFreeAgentsMarketPanel()}
         </div>
       )}
 
-      {/* ========================================================================
-          オフシーズン日程2: 11月上旬 契約更改 ＆ 戦力外通告
-         ======================================================================== */}
+      {/* オフ日程1: ドラフト会議 */}
+      {isOffseason && currentStage === 'DRAFT' && renderDraftPanel()}
+
+      {/* オフ日程2: 契約更改・戦力外通告 */}
       {isOffseason && currentStage === 'CONTRACTS' && (
         <div className="space-y-3">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/90 p-3 text-xs">
@@ -957,176 +1143,16 @@ export function OffseasonPage() {
         </div>
       )}
 
-      {/* ========================================================================
-          オフシーズン日程3: 11月下旬 FA交渉
-         ======================================================================== */}
-      {isOffseason && currentStage === 'FA' && (
-        <div className="space-y-3">
-          <div className="rounded-xl border border-slate-800 bg-slate-900/90 p-3 text-xs text-slate-300">
-            <strong className="text-white">FA交渉期間：</strong>
-            A/Bランク選手獲得時は元球団へ金銭補償が発生します。次の日程へ進むと未契約FA選手は他球団との契約が確定します。
-          </div>
+      {/* オフ日程3: FA交渉（単独・一覧表型UI） */}
+      {isOffseason && currentStage === 'FA' && renderFaMarketPanel()}
 
-          <div className="grid grid-cols-1 gap-2.5 md:grid-cols-2">
-            {off.faMarket.map((fa) => {
-              const p = game.players[fa.playerId];
-              if (!p) return null;
-              const fromTeam = game.teams[fa.fromTeamId];
-              const mult = faMultipliers[fa.playerId] ?? 1.0;
-              const offer = Math.round((fa.demandedSalary * mult) / 100) * 100;
-              const totalCost = offer + fa.compensationFee;
-              return (
-                <div
-                  key={fa.playerId}
-                  className={`rounded-xl border p-3 text-xs ${
-                    fa.signedByTeamId
-                      ? 'border-slate-800/60 bg-slate-950/50 opacity-60'
-                      : 'border-slate-800 bg-slate-900/90'
-                  }`}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        className={`rounded px-1.5 py-0.5 text-[10px] font-black ${
-                          fa.rank === 'A'
-                            ? 'bg-rose-500/25 text-rose-200'
-                            : fa.rank === 'B'
-                              ? 'bg-amber-500/25 text-amber-200'
-                              : 'bg-emerald-500/25 text-emerald-200'
-                        }`}
-                      >
-                        FA-{fa.rank}
-                      </span>
-                      <PowerproRankLetter value={calcPlayerOverall(p)} />
-                      <button type="button" onClick={() => openPlayerModal(p.id)}>
-                        <PlayerNamePlate player={p} label={p.name} className="px-1.5 py-0.5 text-xs" />
-                      </button>
-                    </div>
-                    <span className="text-[10px] text-slate-400">
-                      元{fromTeam?.shortName}・{p.age}歳
-                    </span>
-                  </div>
+      {/* オフ日程4: 自由契約選手獲得（単独・一覧表型UI） */}
+      {isOffseason && currentStage === 'FREE_AGENTS' && renderFreeAgentsMarketPanel()}
 
-                  <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[11px] tabular-nums">
-                    <GrowthPhaseBadge player={p} showType compact />
-                    <span className="text-slate-300">
-                      要求 <strong className="text-amber-300">{formatMoney(fa.demandedSalary)}</strong>
-                      {fa.compensationFee > 0 && (
-                        <span className="ml-1 text-rose-300">
-                          (+補償{formatMoney(fa.compensationFee)})
-                        </span>
-                      )}
-                    </span>
-                  </div>
+      {/* オフ日程5: 外国人選手獲得（単独・一覧表型UI） */}
+      {isOffseason && currentStage === 'FOREIGN_PLAYERS' && renderForeignMarketPanel()}
 
-                  {fa.signedByTeamId ? (
-                    <div className="mt-2 text-right text-[11px] font-black text-sky-300">
-                      契約済：{game.teams[fa.signedByTeamId]?.name}
-                    </div>
-                  ) : (
-                    <div className="mt-2.5 flex flex-wrap items-center justify-between gap-1.5 border-t border-slate-800 pt-2">
-                      <div className="flex gap-1">
-                        {[
-                          { m: 1.0, label: '標準' },
-                          { m: 1.15, label: '+15%' },
-                          { m: 1.3, label: '+30%本気' },
-                        ].map((opt) => (
-                          <button
-                            key={opt.label}
-                            type="button"
-                            onClick={() =>
-                              setFaMultipliers((prev) => ({ ...prev, [fa.playerId]: opt.m }))
-                            }
-                            className={`rounded px-2 py-1 text-[10px] font-bold ${
-                              mult === opt.m
-                                ? 'bg-sky-500 text-slate-950'
-                                : 'bg-slate-800 text-slate-300'
-                            }`}
-                          >
-                            {opt.label}
-                          </button>
-                        ))}
-                      </div>
-                      <button
-                        type="button"
-                        disabled={inDeficit || userTeam.finance.funds < totalCost}
-                        onClick={async () => {
-                          const res = await offerFaContract(fa.playerId, offer);
-                          notify(res.message);
-                        }}
-                        className="h-8 rounded-lg bg-emerald-500 px-3 text-[11px] font-black text-slate-950 hover:bg-emerald-400 disabled:bg-slate-800 disabled:text-slate-500"
-                      >
-                        計{formatMoney(totalCost)}で交渉
-                      </button>
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-          </div>
-        </div>
-      )}
-
-      {/* ========================================================================
-          オフシーズン日程4: 12月上旬 自由契約（トライアウト）＆ 助っ人外国人獲得
-         ======================================================================== */}
-      {isOffseason && currentStage === 'FREE_AGENTS' && (
-        <div className="space-y-5">
-          <section className="space-y-2.5">
-            <h2 className="text-sm font-black text-white">
-              自由契約・トライアウト市場（格安で層を厚く）
-            </h2>
-            <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
-              {off.freeAgentPoolIds.map((pid) => {
-                const p = game.players[pid];
-                if (!p || p.teamId !== null) return null;
-                const cost = Math.max(500, Math.min(p.salary, 1500));
-                return (
-                  <div
-                    key={pid}
-                    className="flex items-center justify-between gap-2 rounded-xl border border-slate-800 bg-slate-900/90 p-2.5 text-xs"
-                  >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex items-center gap-1.5">
-                        <PowerproRankLetter value={calcPlayerOverall(p)} />
-                        <button type="button" onClick={() => openPlayerModal(p.id)}>
-                          <PlayerNamePlate
-                            player={p}
-                            label={getShortPlayerName(p.name, p.isForeign)}
-                            className="px-1.5 py-0.5 text-xs"
-                          />
-                        </button>
-                        <span className="text-[10px] text-slate-400">{p.age}歳</span>
-                      </div>
-                      <GrowthPhaseBadge player={p} showType compact />
-                    </div>
-                    <button
-                      type="button"
-                      disabled={userTeam.finance.funds < cost}
-                      onClick={async () => {
-                        const res = await acquireFreeAgent(pid);
-                        notify(res.message);
-                      }}
-                      className="shrink-0 rounded-lg bg-sky-500 px-2.5 py-1.5 text-[11px] font-black text-slate-950 hover:bg-sky-400 disabled:bg-slate-800 disabled:text-slate-500"
-                    >
-                      {formatMoney(cost)}で獲得
-                    </button>
-                  </div>
-                );
-              })}
-            </div>
-          </section>
-
-          <section className="space-y-2.5">
-            <h2 className="text-sm font-black text-white">新外国人助っ人スカウト</h2>
-            {renderForeignPanel()}
-          </section>
-        </div>
-      )}
-
-      {/* ========================================================================
-          オフシーズン日程5: 12月中旬 ウィンターリーグ派遣（年最大4名・7リーグ）
-         ======================================================================== */}
+      {/* オフ日程6: ウィンターリーグ派遣 */}
       {isOffseason && currentStage === 'WINTER_LEAGUE' && (
         <div className="space-y-4">
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/40 bg-cyan-500/10 p-3 text-xs text-cyan-100">
@@ -1172,7 +1198,7 @@ export function OffseasonPage() {
                   </div>
                   <p className="mt-1 text-[11px] text-sky-200">{lg.effectSummary}</p>
                   <div className="mt-1.5 flex items-center justify-between text-[10px]">
-                    <span className={unlocked ? 'text-emerald-300 font-bold' : 'text-rose-300 font-bold'}>
+                    <span className={unlocked ? 'font-bold text-emerald-300' : 'font-bold text-rose-300'}>
                       {unlocked ? '✓ 解放済' : `🔒 ${lg.unlockHint}`}
                     </span>
                     <span className="text-slate-400">
@@ -1243,12 +1269,9 @@ export function OffseasonPage() {
         </div>
       )}
 
-      {/* ========================================================================
-          オフシーズン日程6: 2月 春季キャンプ（「入団前の急成長」発表・最終トレード・開幕）
-         ======================================================================== */}
+      {/* オフ日程7: 春季キャンプ（入団前の急成長発表・開幕前最終トレード） */}
       {isOffseason && currentStage === 'SPRING_CAMP' && (
         <div className="space-y-4">
-          {/* 入団前の急成長イベント発表ボックス */}
           <section className="rounded-2xl border-2 border-amber-400/50 bg-gradient-to-br from-amber-500/15 via-slate-900 to-slate-950 p-4">
             <h2 className="flex items-center gap-1.5 text-sm font-black text-amber-300">
               <Sparkles className="h-4 w-4" />

@@ -38,6 +38,7 @@ import {
   submitUserDraftPick,
 } from '../engine/offseason';
 import { retirePlayerAndOptionalCoach } from '../engine/records';
+import { ensurePlayerTypeAndPotentials } from '../engine/potential';
 import { clamp, PRNG } from '../engine/prng';
 import { commitLiveUserMatch, startNextSeason } from '../engine/seasonRunner';
 import type { GameConfig, GameState, OffseasonStage, SaveMeta } from '../types/game';
@@ -184,6 +185,9 @@ function ensureInitialAbilities(state: GameState): boolean {
             }
           : undefined,
       };
+      patched = true;
+    }
+    if (ensurePlayerTypeAndPotentials(p, state.year)) {
       patched = true;
     }
   }

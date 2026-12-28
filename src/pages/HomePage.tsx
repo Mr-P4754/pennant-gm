@@ -1,5 +1,6 @@
 import {
   Activity,
+  ArrowLeftRight,
   CalendarDays,
   ChevronRight,
   FastForward,
@@ -14,7 +15,7 @@ import { Link } from 'react-router-dom';
 import { LEAGUE_NAMES } from '../data/teams';
 import { getTeamPlayers } from '../engine/aiManager';
 import { isInDeficitPenalty } from '../engine/finance';
-import { OFFSEASON_STAGE_META } from '../engine/offseason';
+import { getAcquisitionDeadlineStatus, OFFSEASON_STAGE_META } from '../engine/offseason';
 import { formatMoney } from '../engine/rank';
 import { getCurrentDateLabel } from '../engine/seasonRunner';
 import { computeLeagueStandings } from '../engine/standings';
@@ -67,6 +68,7 @@ export function HomePage() {
       ));
 
   const injuredPlayers = getTeamPlayers(userTeam.id, game.players).filter((p) => p.injuryDays > 0);
+  const deadlineStatus = getAcquisitionDeadlineStatus(game);
 
   return (
     <div className="space-y-5">
@@ -106,6 +108,21 @@ export function HomePage() {
               <span className="rounded-full bg-slate-800 px-2.5 py-0.5 text-xs font-semibold text-slate-300">
                 {LEAGUE_NAMES[userTeam.leagueId].shortName} ・ {totalRegular}試合制
               </span>
+              {game.phase === 'REGULAR_SEASON' && (
+                <Link
+                  to="/offseason"
+                  className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[11px] font-black transition ${
+                    deadlineStatus.allowed
+                      ? 'bg-amber-500/20 text-amber-200 hover:bg-amber-500/30'
+                      : 'bg-slate-800 text-slate-400'
+                  }`}
+                >
+                  <ArrowLeftRight className="h-3 w-3" />
+                  {deadlineStatus.allowed
+                    ? `補強可（${deadlineStatus.deadlineLabel}）`
+                    : deadlineStatus.deadlineLabel}
+                </Link>
+              )}
             </div>
 
             <h1 className="mt-2 text-xl font-black text-white sm:text-2xl">

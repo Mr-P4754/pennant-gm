@@ -14,6 +14,12 @@ import {
   TRAINING_FOCUS_LABELS,
 } from '../../engine/growth';
 import {
+  ABILITY_TYPE_META,
+  getPotentialProgress,
+  POTENTIAL_STAT_LABELS,
+} from '../../engine/potential';
+import { useGameStore } from '../../store/useGameStore';
+import {
   calcPlayerOverall,
   formatAvg,
   formatEra,
@@ -34,8 +40,10 @@ import type {
 import type { Team } from '../../types/team';
 import { TeamChip } from '../common/RankBadge';
 import {
+  AbilityTypeBadge,
   ConditionFaceIcon,
   FieldingPositionMap,
+  ForeignSlotBadge,
   getPositionPlateStyle,
   GrowthPhaseBadge,
   PitchArsenalChart,
@@ -91,6 +99,7 @@ export function PowerproAbilitySheet({
   onConvertPosition,
 }: PowerproAbilitySheetProps) {
   const isPitcher = player.primaryPosition === 'P' && Boolean(player.pitcher);
+  const gamesPerSeason = useGameStore((s) => s.game?.config.gamesPerSeason ?? 143);
   const [tab, setTab] = useState<SheetTab>('MAIN');
   const [selectedAbility, setSelectedAbility] = useState<SpecialAbilityDef | null>(null);
 
@@ -185,6 +194,8 @@ export function PowerproAbilitySheet({
             <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[10px] font-bold text-slate-300">
               {handLabel}・{player.age}歳
             </span>
+            {player.isForeign && <ForeignSlotBadge />}
+            <AbilityTypeBadge player={player} />
             <GrowthPhaseBadge player={player} showType showArrows />
             {player.winterLeagueDone && (
               <span className="rounded border border-cyan-500/50 bg-cyan-500/15 px-1.5 py-0.5 text-[10px] font-black text-cyan-200">
@@ -464,6 +475,7 @@ export function PowerproAbilitySheet({
               <div className="rounded-xl border border-slate-800 bg-slate-950/80 p-2.5">
                 <div className="flex flex-wrap items-center justify-between gap-1.5">
                   <div className="flex flex-wrap items-center gap-1.5">
+                    <AbilityTypeBadge player={player} />
                     <GrowthPhaseBadge player={player} showType showArrows />
                     <span className="text-[11px] font-bold text-slate-300 tabular-nums">
                       全盛期目安: <strong className="text-amber-300">{growthInfo.peakRangeLabel}</strong>
@@ -473,7 +485,105 @@ export function PowerproAbilitySheet({
                     基準：{init.recordedYear}年 ➔ 現在
                   </span>
                 </div>
-                <p className="mt-1 text-[11px] text-slate-400">{growthInfo.advice}</p>
+                <p className="mt-1 text-[11px] text-slate-400">
+                  {player.abilityType ? `${ABILITY_TYPE_META[player.abilityType].summary}。` : ''}
+                  {growthInfo.advice}
+                </p>
+              </div>
+
+              {/* パワプロ2026準拠：潜在能力アイテム一覧（条件・期限・隠れ潜在対応） */}
+              <div className="rounded-xl border border-amber-500/35 bg-slate-950/80 p-2.5">
+                <div className="flex items-center justify-between text-[11px]">
+                  <span className="flex items-center gap-1 font-black text-amber-300">
+                    <Sparkles className="h-3.5 w-3.5" />
+                    潜在能力（{player.potentials?.length ?? 0}個）
+                  </span>
+                  <span className="text-[10px] text-slate-400">
+                    ※上昇量は開花まで非公開・期限内に条件達成で開花
+                  </span>
+                </div>
+                {player.potentials && player.potentials.length > 0 ? (
+                  <div className="mt-2 grid grid-cols-1 gap-1.5 sm:grid-cols-2">
+                    {player.potentials.map((pot) => {
+                      const prog = getPotentialProgress(player, pot, gamesPerSeason);
+                      const pct = Math.min(100, Math.round((prog.current / Math.max(1, prog.target)) * 100));
+                      const statLabel = POTENTIAL_STAT_LABELS[pot.rewardStat];
+                      const deadlineParts: string[] = [];
+                      if (pot.maxAge) deadlineParts.push(`${pot.maxAge}歳まで`);
+                      if (pot.maxProYears) deadlineParts.push(`プロ${pot.maxProYears}年目まで`);
+                      return (
+                        <div
+                          key={pot.id}
+                          className={`rounded-lg border p-2 text-[11px] ${
+                            pot.status === 'UNLOCKED'
+                              ? 'border-emerald-400/60 bg-emerald-500/15'
+                              : pot.status === 'FAILED'
+                                ? 'border-slate-800 bg-slate-900/50 opacity-60'
+                                : 'border-amber-500/40 bg-slate-900/90'
+                          }`}
+                        >
+                          <div className="flex items-center justify-between gap-1">
+                            <div className="flex min-w-0 items-center gap-1">
+                              <span className="rounded bg-sky-500/20 px-1.5 py-0.5 text-[9px] font-black text-sky-200">
+                                {statLabel}潜在
+                              </span>
+                              <span className="truncate font-black text-white">{pot.label}</span>
+                            </div>
+                            <div className="flex shrink-0 items-center gap-1">
+                              {pot.hasHiddenChain && (
+                                <span
+                                  title="隠れ潜在（重ねアイテム）：開花時に追加の潜在効果が同時発動！"
+                                  className="rounded border border-fuchsia-400/60 bg-fuchsia-500/20 px-1 py-0.5 text-[9px] font-black text-fuchsia-200"
+                                >
+                                  ✨隠れ潜在
+                                </span>
+                              )}
+                              {pot.status === 'LOCKED' && (
+                                <span className="rounded bg-slate-800 px-1.5 py-0.5 text-[9px] font-black text-amber-300">
+                                  +?
+                                </span>
+                              )}
+                            </div>
+                          </div>
+
+                          <div className="mt-1 flex items-center justify-between text-[10px] text-slate-300">
+                            <span>条件: {pot.conditionLabel}</span>
+                            {deadlineParts.length > 0 && (
+                              <span className="text-slate-400">期限: {deadlineParts.join(' / ')}</span>
+                            )}
+                          </div>
+
+                          {pot.status === 'UNLOCKED' ? (
+                            <div className="mt-1 font-black text-emerald-300">
+                              ✓ 開花済：{pot.unlockedSummary ?? `${statLabel}UP`}
+                            </div>
+                          ) : pot.status === 'FAILED' ? (
+                            <div className="mt-1 font-bold text-rose-400">× 期限切れ失敗</div>
+                          ) : (
+                            <div className="mt-1.5">
+                              <div className="flex justify-between text-[9px] tabular-nums text-slate-400">
+                                <span>進捗</span>
+                                <span>
+                                  {prog.current} / {prog.target}
+                                </span>
+                              </div>
+                              <div className="mt-0.5 h-1.5 w-full overflow-hidden rounded-full bg-slate-800">
+                                <div
+                                  className="h-full rounded-full bg-amber-400"
+                                  style={{ width: `${pct}%` }}
+                                />
+                              </div>
+                            </div>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <p className="mt-1.5 text-[11px] text-slate-500">
+                    現在保有している潜在能力はありません。
+                  </p>
+                )}
               </div>
 
               {isPitcher && player.pitcher && init.pitcher ? (

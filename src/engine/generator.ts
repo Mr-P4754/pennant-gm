@@ -24,6 +24,7 @@ import {
 } from '../types/team';
 import { autoManageTeamRoster } from './aiManager';
 import { generateInitialCoaches } from './growth';
+import { assignAbilityType, generateInitialPotentials } from './potential';
 import { clamp, PRNG } from './prng';
 import { calcPlayerOverall } from './rank';
 import { generateRegularSeasonSchedule } from './schedule';
@@ -396,6 +397,8 @@ function generateTeamPlayers(
     const ovr = calcPlayerOverall(player);
     player.salary = calcInitialSalary(ovr, age, isForeign);
     player.specialAbilities = assignInitialSpecialAbilities(rng, player, spec.tier === 'STAR');
+    player.abilityType = assignAbilityType(player, rng);
+    player.potentials = generateInitialPotentials(player, rng);
     player.initialAbilities = {
       recordedYear: 2026,
       batter: { ...player.batter },
@@ -455,6 +458,8 @@ function generateTeamPlayers(
     const ovr = calcPlayerOverall(player);
     player.salary = calcInitialSalary(ovr, age, isForeign);
     player.specialAbilities = assignInitialSpecialAbilities(rng, player, spec.tier === 'STAR');
+    player.abilityType = assignAbilityType(player, rng);
+    player.potentials = generateInitialPotentials(player, rng);
     player.initialAbilities = {
       recordedYear: 2026,
       batter: { ...player.batter },

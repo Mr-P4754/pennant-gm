@@ -152,12 +152,13 @@ export interface ForeignCandidate {
   signed: boolean;
 }
 
-/** パワプロ準拠：不可逆ストーブリーグ進行ステージ */
+/** パワプロ準拠：不可逆ストーブリーグ進行ステージ（FA・自由契約・外国人を完全分離） */
 export type OffseasonStage =
   | 'DRAFT'
   | 'CONTRACTS'
   | 'FA'
   | 'FREE_AGENTS'
+  | 'FOREIGN_PLAYERS'
   | 'WINTER_LEAGUE'
   | 'SPRING_CAMP';
 

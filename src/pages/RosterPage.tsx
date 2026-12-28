@@ -12,7 +12,13 @@ import {
   X,
 } from 'lucide-react';
 import { SPECIAL_ABILITY_MAP } from '../data/abilities';
-import { getTeamPlayers, type PitcherUsageRole } from '../engine/aiManager';
+import {
+  getIchiGunForeignStatus,
+  getTeamPlayers,
+  MAX_ICHI_GUN_FOREIGN_BY_ROLE,
+  MAX_ICHI_GUN_FOREIGN_TOTAL,
+  type PitcherUsageRole,
+} from '../engine/aiManager';
 import {
   ALL_PITCH_CATEGORIES,
   ALL_TRAINING_POSITIONS,
@@ -40,8 +46,10 @@ import type {
   TrainingTargetPosition,
 } from '../types/player';
 import {
+  AbilityTypeBadge,
   ConditionFaceIcon,
   FieldingPositionMap,
+  ForeignSlotBadge,
   getDirectionalPitchLevels,
   getPositionPlateStyle,
   GrowthPhaseBadge,
@@ -839,6 +847,8 @@ export function RosterPage() {
     }
   };
 
+  const foreignStatus = getIchiGunForeignStatus(userTeam.id, game.players);
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-1.5 overflow-hidden">
       {/* 1行完結の超スリムヘッダー（4タブ＋おまかせを横1列に集約） */}
@@ -924,12 +934,14 @@ export function RosterPage() {
                     }
                   />
                   <ConditionFaceIcon condition={activePlayer.condition} size={18} />
+                  {activePlayer.isForeign && <ForeignSlotBadge compact />}
                   <span className="text-[11px] font-bold text-slate-300 tabular-nums">
                     {activePlayer.rosterStatus === 'ICHI_GUN' ? '1軍' : '2軍'}・{activePlayer.age}歳・
                     {activePlayer.throwHand === 'R' ? '右' : '左'}
                     {activePlayer.batHand === 'R' ? '右' : activePlayer.batHand === 'L' ? '左' : '両'}
                     ・疲{activePlayer.fatigue}%
                   </span>
+                  <AbilityTypeBadge player={activePlayer} compact />
                   <GrowthPhaseBadge player={activePlayer} showType showArrows compact />
                   {activePlayer.injuryDays > 0 && (
                     <span className="rounded bg-red-500/25 px-1.5 py-0.5 text-[10px] font-black text-red-300">
@@ -1832,6 +1844,18 @@ export function RosterPage() {
                   <span className="ml-1 text-emerald-300">(空{openIchiGunSlots})</span>
                 )}
               </span>
+              <span
+                title="NPBルール準拠：1軍外国人枠は最大4名（投手最大3・野手最大3）"
+                className={`rounded border px-1.5 py-0.5 text-[9px] font-black tabular-nums ${
+                  foreignStatus.total >= MAX_ICHI_GUN_FOREIGN_TOTAL
+                    ? 'border-amber-400/70 bg-amber-500/20 text-amber-200'
+                    : 'border-slate-700 bg-slate-900 text-slate-300'
+                }`}
+              >
+                助 投{foreignStatus.pitchers}/{MAX_ICHI_GUN_FOREIGN_BY_ROLE} 野
+                {foreignStatus.batters}/{MAX_ICHI_GUN_FOREIGN_BY_ROLE} ({foreignStatus.total}/
+                {MAX_ICHI_GUN_FOREIGN_TOTAL})
+              </span>
             </div>
 
             <div className="flex shrink-0 items-center gap-1">
@@ -1955,6 +1979,7 @@ export function RosterPage() {
                                   player={p}
                                   label={shortName}
                                   className="px-1 py-[1px] text-[11px]"
+                                  trailing={p.isForeign ? <ForeignSlotBadge compact /> : undefined}
                                 />
                                 <span className="flex justify-center">
                                   <ConditionFaceIcon condition={p.condition} size={14} />
@@ -1995,6 +2020,7 @@ export function RosterPage() {
                             className="px-1 py-[1px] text-[11px]"
                             trailing={
                               <span className="flex shrink-0 items-center gap-0.5">
+                                {p.isForeign && <ForeignSlotBadge compact />}
                                 {isStarter && (
                                   <span className="rounded bg-blue-500/80 px-0.5 text-[8px] font-black text-white">
                                     ス
@@ -2080,13 +2106,16 @@ export function RosterPage() {
                         label={shortName}
                         className="px-1 py-[1px] text-[11px]"
                         trailing={
-                          p.injuryDays > 0 ? (
-                            <span className="shrink-0 rounded bg-red-600 px-1 text-[8px] font-black text-white">
-                              傷{p.injuryDays}
-                            </span>
-                          ) : gunTabKind === 'B' ? (
-                            <ConditionFaceIcon condition={p.condition} size={13} />
-                          ) : undefined
+                          <span className="flex shrink-0 items-center gap-0.5">
+                            {p.isForeign && <ForeignSlotBadge compact />}
+                            {p.injuryDays > 0 ? (
+                              <span className="shrink-0 rounded bg-red-600 px-1 text-[8px] font-black text-white">
+                                傷{p.injuryDays}
+                              </span>
+                            ) : gunTabKind === 'B' ? (
+                              <ConditionFaceIcon condition={p.condition} size={13} />
+                            ) : null}
+                          </span>
                         }
                       />
                       {gunTabKind === 'P' ? (
@@ -2140,6 +2169,7 @@ export function RosterPage() {
                   <span className="text-[11px] font-bold text-slate-300 tabular-nums">
                     {qp.rosterStatus === 'ICHI_GUN' ? '1軍' : '2軍'}・{qp.age}歳・{handStr}・疲{qp.fatigue}%
                   </span>
+                  <AbilityTypeBadge player={qp} compact />
                   <GrowthPhaseBadge player={qp} showType showArrows compact />
                 </div>
                 <button

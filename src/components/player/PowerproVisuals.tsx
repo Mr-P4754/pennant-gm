@@ -5,7 +5,9 @@ import {
   GROWTH_TYPE_LABELS,
   type GrowthPhase,
 } from '../../engine/growth';
+import { ABILITY_TYPE_META } from '../../engine/potential';
 import {
+  calcPlayerOverall,
   getEffectivePositionFit,
   getPitcherRoleColorGroups,
   getPlayerColorGroups,
@@ -188,6 +190,108 @@ export function GrowthPhaseBadge({
         </span>
       )}
     </span>
+  );
+}
+
+/** パワプロペナント準拠：能力タイプバッジ（投手4種・野手6種） */
+export function AbilityTypeBadge({
+  player,
+  compact = false,
+}: {
+  player: Pick<Player, 'abilityType'>;
+  compact?: boolean;
+}) {
+  if (!player.abilityType) return null;
+  const meta = ABILITY_TYPE_META[player.abilityType];
+  if (!meta) return null;
+  return (
+    <span
+      title={`${meta.label}：${meta.summary}`}
+      className={`inline-flex items-center rounded border font-black ${meta.badgeClass} ${
+        compact ? 'px-1 py-0 text-[9px] leading-tight' : 'px-1.5 py-0.5 text-[10px]'
+      }`}
+    >
+      {compact ? meta.shortLabel : meta.label}
+    </span>
+  );
+}
+
+/** 外国人枠対象選手の識別バッジ */
+export function ForeignSlotBadge({ compact = false }: { compact?: boolean }) {
+  return (
+    <span
+      title="外国人枠対象選手（1軍登録は計4名・投野各最大3名まで）"
+      className={`inline-flex items-center justify-center rounded border border-amber-400/70 bg-amber-500/25 font-black text-amber-200 ${
+        compact ? 'px-1 py-0 text-[8px] leading-tight' : 'px-1 py-0.5 text-[9px] leading-none'
+      }`}
+    >
+      助
+    </span>
+  );
+}
+
+/** 能力一覧・練習・補強マーケット共通：見やすい3段構成の投手能力表示（4列基本＋5方向変化量＋持ち球チップ） */
+export function PitcherAbilitySummaryCard({
+  player,
+  tileBg = 'bg-slate-950/80',
+}: {
+  player: Player;
+  tileBg?: string;
+}) {
+  if (!player.pitcher) return null;
+  const dirs = getDirectionalPitchLevels(player.pitcher.pitches, player.throwHand);
+  const fmtDir = (arr: number[]) => (arr.length > 0 ? arr.join(' ') : '-');
+  return (
+    <div className="space-y-1">
+      <div className="grid grid-cols-4 gap-1 text-center">
+        <div className={`rounded ${tileBg} px-1 py-0.5`}>
+          <div className="text-[9px] text-slate-400">球速</div>
+          <div className="text-xs font-black tabular-nums text-white sm:text-sm">
+            {player.pitcher.velocity}
+          </div>
+        </div>
+        <div className={`rounded ${tileBg} px-1 py-0.5`}>
+          <div className="text-[9px] text-slate-400">コン</div>
+          <PowerproRankValue value={player.pitcher.control} compact />
+        </div>
+        <div className={`rounded ${tileBg} px-1 py-0.5`}>
+          <div className="text-[9px] text-slate-400">スタ</div>
+          <PowerproRankValue value={player.pitcher.stamina} compact />
+        </div>
+        <div className={`rounded ${tileBg} px-1 py-0.5`}>
+          <div className="text-[9px] text-slate-400">総合</div>
+          <PowerproRankValue value={calcPlayerOverall(player)} compact />
+        </div>
+      </div>
+
+      <div className="grid grid-cols-5 gap-1 text-center">
+        {[
+          ['←', dirs.left],
+          ['↙', dirs.downLeft],
+          ['↓', dirs.down],
+          ['↘', dirs.downRight],
+          ['→', dirs.right],
+        ].map(([arrow, arr]) => (
+          <div key={arrow as string} className={`rounded ${tileBg} px-1 py-0.5`}>
+            <div className="text-[9px] text-sky-400">{arrow as string}</div>
+            <div className="text-[11px] font-black tabular-nums text-sky-200">
+              {fmtDir(arr as number[])}
+            </div>
+          </div>
+        ))}
+      </div>
+
+      <div className="flex flex-wrap gap-1 pt-0.5">
+        {player.pitcher.pitches.map((pt, idx) => (
+          <span
+            key={`${pt.type}_${idx}`}
+            className="rounded border border-sky-500/40 bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-bold text-sky-200 tabular-nums"
+          >
+            {PITCH_LABELS[pt.type]} Lv.{pt.level}
+          </span>
+        ))}
+      </div>
+    </div>
   );
 }
 

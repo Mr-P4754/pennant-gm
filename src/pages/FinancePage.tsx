@@ -29,6 +29,7 @@ import {
   WINTER_LEAGUES,
 } from '../engine/growth';
 import { calcPlayerOverall, formatMoney, getShortPlayerName, isOutfieldPosition, POSITION_LABELS } from '../engine/rank';
+import { getAcquisitionDeadlineStatus } from '../engine/offseason';
 import { useGameStore } from '../store/useGameStore';
 import { useUIStore } from '../store/useUIStore';
 import type { CoachRank, CoachRole, FacilityLevels, WinterLeagueId } from '../types/team';
@@ -167,7 +168,11 @@ export function FinancePage() {
             className="inline-flex h-10 items-center gap-1.5 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3 text-xs font-black text-amber-200 transition hover:bg-amber-500/25"
           >
             <ArrowLeftRight className="h-3.5 w-3.5" />
-            {game.phase === 'OFF_SEASON' ? 'ドラフト・FA・補強' : 'トレード・助っ人'}
+            {game.phase === 'OFF_SEASON'
+              ? 'ドラフト・FA・外国人補強'
+              : getAcquisitionDeadlineStatus(game).allowed
+                ? 'トレード・外国人・自由契約（7/31まで）'
+                : '補強（7/31期限終了）'}
           </Link>
         </div>
       </div>

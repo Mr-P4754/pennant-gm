@@ -38,7 +38,7 @@ describe('Phase 3: オフシーズン補強（ドラフト・契約更改・FA�
     state.teams.HRS.finance.funds = 400000;
     const off = ensureOffseasonState(state, true);
 
-    expect(off.draftProspects.length).toBe(48);
+    expect(off.draftProspects.length).toBe(64);
     expect(off.draftRound).toBe(1);
 
     const beforeCount = getTeamPlayers('HRS', state.players).length;
@@ -127,7 +127,7 @@ describe('Phase 3: オフシーズン補強（ドラフト・契約更改・FA�
     const off = ensureOffseasonState(state);
 
     // 助っ人獲得＆リスト更新
-    expect(off.foreignCandidates.length).toBe(6);
+    expect(off.foreignCandidates.length).toBe(10);
     const firstForeign = off.foreignCandidates[0];
     const beforeCount = getTeamPlayers('OSK', state.players).length;
     const signRes = signForeignCandidate(state, firstForeign.id);
@@ -176,13 +176,14 @@ describe('Phase 3: オフシーズン補強（ドラフト・契約更改・FA�
     const off = ensureOffseasonState(state, true);
     expect(off.stage).toBe('DRAFT');
 
-    // 不可逆進行：DRAFT -> CONTRACTS -> FA -> FREE_AGENTS -> WINTER_LEAGUE -> SPRING_CAMP
+    // 不可逆進行：DRAFT -> CONTRACTS -> FA -> FREE_AGENTS -> FOREIGN_PLAYERS -> WINTER_LEAGUE -> SPRING_CAMP
     expect(advanceOffseasonStage(state).nextStage).toBe('CONTRACTS');
     expect(state.offseason!.draftCompleted).toBe(true);
     expect(advanceOffseasonStage(state).nextStage).toBe('FA');
     expect(state.offseason!.contractsCompleted).toBe(true);
     expect(advanceOffseasonStage(state).nextStage).toBe('FREE_AGENTS');
     expect(state.offseason!.faMarket.every((f) => f.signedByTeamId !== null)).toBe(true);
+    expect(advanceOffseasonStage(state).nextStage).toBe('FOREIGN_PLAYERS');
     expect(advanceOffseasonStage(state).nextStage).toBe('WINTER_LEAGUE');
     expect(advanceOffseasonStage(state).nextStage).toBe('SPRING_CAMP');
     // 最終ステージ以降は進めない

@@ -13,6 +13,74 @@ const FIELD_POSITIONS: Exclude<Position, 'P'>[] = [
   'RF',
 ];
 
+/** NPB現実ルール準拠：1軍外国人枠上限（合計4名・投手最大3名・野手最大3名） */
+export const MAX_ICHI_GUN_FOREIGN_TOTAL = 4;
+export const MAX_ICHI_GUN_FOREIGN_BY_ROLE = 3;
+
+export interface IchiGunForeignStatus {
+  pitchers: number;
+  batters: number;
+  total: number;
+}
+
+/** 球団の現在の1軍外国人登録人数（投手・野手・合計）を取得 */
+export function getIchiGunForeignStatus(
+  teamId: string,
+  players: Record<string, Player>,
+): IchiGunForeignStatus {
+  let pitchers = 0;
+  let batters = 0;
+  for (const p of Object.values(players)) {
+    if (p.teamId === teamId && !p.isRetired && p.rosterStatus === 'ICHI_GUN' && p.isForeign) {
+      if (p.primaryPosition === 'P') pitchers += 1;
+      else batters += 1;
+    }
+  }
+  return { pitchers, batters, total: pitchers + batters };
+}
+
+/** 指定の1軍登録（または1・2軍入替）後に外国人枠ルールを満たすか検証する */
+export function validateForeignLimitAfterMove(
+  teamId: string,
+  players: Record<string, Player>,
+  incomingPlayer: Player,
+  outgoingPlayer?: Player,
+): { ok: boolean; reason?: string } {
+  if (!incomingPlayer.isForeign) return { ok: true };
+  const status = getIchiGunForeignStatus(teamId, players);
+  let pitchers = status.pitchers;
+  let batters = status.batters;
+
+  if (outgoingPlayer?.isForeign && outgoingPlayer.rosterStatus === 'ICHI_GUN') {
+    if (outgoingPlayer.primaryPosition === 'P') pitchers -= 1;
+    else batters -= 1;
+  }
+
+  if (incomingPlayer.primaryPosition === 'P') pitchers += 1;
+  else batters += 1;
+
+  const total = pitchers + batters;
+  if (total > MAX_ICHI_GUN_FOREIGN_TOTAL) {
+    return {
+      ok: false,
+      reason: `1軍外国人枠の上限（最大${MAX_ICHI_GUN_FOREIGN_TOTAL}名）に達しています（現在 投${status.pitchers}/野${status.batters}）。1軍の外国人選手を降格または入替してください。`,
+    };
+  }
+  if (pitchers > MAX_ICHI_GUN_FOREIGN_BY_ROLE) {
+    return {
+      ok: false,
+      reason: `1軍の外国人投手は最大${MAX_ICHI_GUN_FOREIGN_BY_ROLE}名までです（投手のみ4名不可・現在 投${status.pitchers}/野${status.batters}）。`,
+    };
+  }
+  if (batters > MAX_ICHI_GUN_FOREIGN_BY_ROLE) {
+    return {
+      ok: false,
+      reason: `1軍の外国人野手は最大${MAX_ICHI_GUN_FOREIGN_BY_ROLE}名までです（野手のみ4名不可・現在 投${status.pitchers}/野${status.batters}）。`,
+    };
+  }
+  return { ok: true };
+}
+
 /** 球団に所属する全選手を取得 */
 export function getTeamPlayers(teamId: string, players: Record<string, Player>): Player[] {
   return Object.values(players).filter((p) => p.teamId === teamId && !p.isRetired);
@@ -154,15 +222,41 @@ function orderBattingLineup(
 
 /**
  * 球団の1軍(31名)/2軍、先発ローテ(6名)、リリーフ役割、スタメン(DH有/無)を一括自動編成する
+ * ※NPB準拠の1軍外国人枠（計4名・投手最大3名・野手最大3名）を厳守する
  */
 export function autoManageTeamRoster(team: Team, players: Record<string, Player>): void {
   const roster = getTeamPlayers(team.id, players);
   const pitchers = roster.filter((p) => p.primaryPosition === 'P' && p.pitcher);
   const batters = roster.filter((p) => p.primaryPosition !== 'P');
 
-  // 投手を選出（健康優先・先発適性6名＋抑え1名＋リリーフ7名＝計14名を1軍へ）
-  const healthyPitchers = pitchers.filter((p) => p.injuryDays === 0);
-  const injuredPitchers = pitchers.filter((p) => p.injuryDays > 0);
+  // 外国人枠の事前配分：健康な外国人選手から総合力上位4名（投最大3・野最大3）だけ1軍候補として許可
+  const healthyForeigns = roster
+    .filter((p) => p.isForeign && p.injuryDays === 0)
+    .sort((a, b) => {
+      const ovrA = a.primaryPosition === 'P' ? calcPitcherOverall(a) : calcBatterOverall(a);
+      const ovrB = b.primaryPosition === 'P' ? calcPitcherOverall(b) : calcBatterOverall(b);
+      return ovrB - ovrA;
+    });
+  const allowedForeignIds = new Set<string>();
+  let fP = 0;
+  let fB = 0;
+  for (const fp of healthyForeigns) {
+    if (fP + fB >= MAX_ICHI_GUN_FOREIGN_TOTAL) break;
+    if (fp.primaryPosition === 'P') {
+      if (fP >= MAX_ICHI_GUN_FOREIGN_BY_ROLE) continue;
+      fP += 1;
+      allowedForeignIds.add(fp.id);
+    } else {
+      if (fB >= MAX_ICHI_GUN_FOREIGN_BY_ROLE) continue;
+      fB += 1;
+      allowedForeignIds.add(fp.id);
+    }
+  }
+  const canJoinIchiGun = (p: Player) => !p.isForeign || allowedForeignIds.has(p.id);
+
+  // 投手を選出（健康優先・外国人枠準拠・先発適性6名＋抑え1名＋リリーフ7名＝計14名を1軍へ）
+  const healthyPitchers = pitchers.filter((p) => p.injuryDays === 0 && canJoinIchiGun(p));
+  const excludedPitchers = pitchers.filter((p) => p.injuryDays > 0 || !canJoinIchiGun(p));
 
   const starterCandidates = [...healthyPitchers].sort((a, b) => {
     const scoreA = calcPitcherOverall(a) * 0.65 + (a.pitcher!.starterFit * 0.2 + a.pitcher!.stamina * 0.15);
@@ -195,7 +289,7 @@ export function autoManageTeamRoster(team: Team, players: Record<string, Player>
     ...remainingBullpen.map((p) => p.id),
   ]);
 
-  for (const p of [...healthyPitchers, ...injuredPitchers]) {
+  for (const p of [...healthyPitchers, ...excludedPitchers]) {
     p.rosterStatus = ichiGunPitcherIds.has(p.id) ? 'ICHI_GUN' : 'NI_GUN';
   }
 
@@ -207,8 +301,8 @@ export function autoManageTeamRoster(team: Team, players: Record<string, Player>
     middleIds: remainingBullpen.slice(3).map((p) => p.id),
   };
 
-  // 野手17名を1軍へ（捕手は最低2名確保）
-  const healthyBatters = batters.filter((p) => p.injuryDays === 0);
+  // 野手17名を1軍へ（捕手は最低2名確保・外国人枠準拠）
+  const healthyBatters = batters.filter((p) => p.injuryDays === 0 && canJoinIchiGun(p));
   const catchers = healthyBatters
     .filter((p) => (p.positionFit.C ?? 0) >= 60)
     .sort((a, b) => calcBatterOverall(b) - calcBatterOverall(a));
@@ -331,6 +425,10 @@ export function toggleRosterStatusInTeam(
         reason: '1軍登録枠（最大31名）がいっぱいです。1軍選手も選択して「1・2軍入替」してください。',
       };
     }
+    const foreignCheck = validateForeignLimitAfterMove(team.id, players, player);
+    if (!foreignCheck.ok) {
+      return { ok: false, reason: foreignCheck.reason };
+    }
     player.rosterStatus = 'ICHI_GUN';
 
     // 投手を昇格させた場合、どの役割にも入っていなければ中継ぎへ編入
@@ -383,6 +481,10 @@ export function swapIchiNiGunInTeam(
       ok: false,
       reason: `${p2.name}は現在ケガ療養中（残${p2.injuryDays}日）のため1軍登録できません`,
     };
+  }
+  const foreignCheck = validateForeignLimitAfterMove(team.id, players, p2, p1);
+  if (!foreignCheck.ok) {
+    return { ok: false, reason: foreignCheck.reason };
   }
 
   p1.rosterStatus = 'NI_GUN';

@@ -19,6 +19,7 @@ import type {
   WinterLeagueId,
 } from '../types/team';
 import { clamp, PRNG } from './prng';
+import { getAbilityTypeTrainingMultiplier } from './potential';
 import { calcPlayerOverall, getEffectivePositionFit, PITCH_LABELS, POSITION_LABELS } from './rank';
 import { computeLeagueStandings } from './standings';
 
@@ -154,20 +155,44 @@ export function getPlayerGrowthPhase(player: Pick<Player, 'age' | 'growthType'>)
   };
 }
 
-/** 成長フェーズに応じた年次成長・衰えデルタ */
+/** パワプロ準拠：ランクC(65)以上からの基礎能力成長鈍化係数 */
+export function getAbilityDiminishingFactor(currentValue: number): number {
+  if (currentValue >= 85) return 0.22;
+  if (currentValue >= 75) return 0.4;
+  if (currentValue >= 65) return 0.62;
+  return 1.0;
+}
+
+/** パワプロ準拠：球速の成長鈍化係数 */
+export function getVelocityDiminishingFactor(currentVelocity: number): number {
+  if (currentVelocity >= 155) return 0.22;
+  if (currentVelocity >= 150) return 0.45;
+  if (currentVelocity >= 145) return 0.72;
+  return 1.0;
+}
+
+/** パワプロ準拠：変化球レベル5以上からの成長鈍化係数 */
+export function getPitchLevelDiminishingFactor(currentLevel: number): number {
+  if (currentLevel <= 0) return 0.75; // 新規習得
+  if (currentLevel >= 6) return 0.24; // Lv6->7
+  if (currentLevel >= 5) return 0.42; // Lv5->6
+  return 1.0; // Lv1->5
+}
+
+/** 成長フェーズに応じたオフシーズン基礎変化量（シーズン練習と合算で年+10前後になるよう抑制） */
 function getAgeCurveDelta(age: number, growthType: GrowthType, rng: PRNG): number {
   const { phase } = getPlayerGrowthPhase({ age, growthType });
   switch (phase) {
     case 'PRE_GROWTH':
-      return rng.int(1, 2);
+      return 1;
     case 'GROWTH':
-      return rng.int(3, 6);
+      return rng.int(1, 2);
     case 'PEAK':
-      return rng.int(0, 1);
+      return rng.chance(0.25) ? 1 : 0;
     case 'DECLINE_EARLY':
-      return -rng.int(1, 3);
+      return -rng.int(1, 2);
     case 'DECLINE_LATE':
-      return -rng.int(3, 6);
+      return -rng.int(2, 5);
   }
 }
 
@@ -863,57 +888,97 @@ export function convertMainPosition(
   return { ok: true };
 }
 
-/** 個人練習方針に従って成長を振り分ける */
+/** 個人練習方針に従って成長を振り分ける（1ステップ=原則+1、ランクC65/変化球Lv5以降の鈍化を反映） */
 function applyFocusedGrowth(
   player: Player,
   amount: number,
   rng: PRNG,
   onSpecialProgress?: (title: string, detail: string) => void,
+  applyDiminishing = true,
 ): void {
   if (amount <= 0) return;
   const focus = player.trainingFocus;
+
+  const tryIncStat = (current: number, min: number, max: number, times: number): number => {
+    let val = current;
+    for (let i = 0; i < times; i++) {
+      if (val >= max) break;
+      const factor = applyDiminishing ? getAbilityDiminishingFactor(val) : 1.0;
+      if (factor >= 1.0 || rng.chance(factor)) {
+        val = clamp(val + 1, min, max);
+      }
+    }
+    return val;
+  };
 
   if (player.primaryPosition === 'P' && player.pitcher) {
     const p = player.pitcher;
     switch (focus) {
       case 'VELOCITY':
-        if (rng.chance(0.65)) p.velocity = clamp(p.velocity + 1, 128, 165);
-        p.control = clamp(p.control + Math.max(0, amount - 1), 15, 99);
+        for (let i = 0; i < amount; i++) {
+          const vFactor = applyDiminishing ? getVelocityDiminishingFactor(p.velocity) : 1.0;
+          if (rng.chance(0.38 * vFactor)) {
+            p.velocity = clamp(p.velocity + 1, 128, 165);
+          } else if (rng.chance(0.18 * (applyDiminishing ? getAbilityDiminishingFactor(p.control) : 1))) {
+            p.control = clamp(p.control + 1, 15, 99);
+          }
+        }
         break;
       case 'CONTROL':
-        p.control = clamp(p.control + amount + 1, 15, 99);
+        p.control = tryIncStat(p.control, 15, 99, amount);
         break;
       case 'STAMINA':
-        p.stamina = clamp(p.stamina + amount + 1, 18, 99);
+        p.stamina = tryIncStat(p.stamina, 18, 99, amount);
         break;
       case 'BREAKING':
         if (p.pitches.length > 0) {
-          const target = rng.pick(p.pitches);
-          target.level = clamp(target.level + 1, 1, 7);
+          for (let i = 0; i < amount; i++) {
+            const upgradable = p.pitches.filter((pt) => pt.level < 7);
+            if (upgradable.length === 0) break;
+            const target = rng.pick(upgradable);
+            const pFactor = applyDiminishing ? getPitchLevelDiminishingFactor(target.level) : 1.0;
+            if (pFactor >= 1.0 || rng.chance(pFactor)) {
+              target.level = clamp(target.level + 1, 1, 7);
+            }
+          }
         }
-        p.control = clamp(p.control + Math.max(0, amount - 1), 15, 99);
         break;
       case 'PITCH_LEARN': {
         const targetPitch = player.trainingTargetPitch ?? 'FORK';
-        const res = trainSpecificPitch(player, targetPitch);
-        if (res.learnedNew) {
-          onSpecialProgress?.(
-            `【新球種習得！】${player.name}が${res.label}を習得！`,
-            `指定変化球練習の成果で${res.label}（Lv.${res.level}）を新たに覚えました。`,
-          );
-        } else if (res.leveledUp && amount >= 2) {
-          onSpecialProgress?.(
-            `【変化球成長】${player.name}の${res.label}がLv.${res.level}へ！`,
-            '指定変化球の磨き込みにより変化量が増しました。',
-          );
+        const existing = p.pitches.find((pt) => pt.type === targetPitch);
+        const curLv = existing?.level ?? 0;
+        const pFactor = applyDiminishing ? getPitchLevelDiminishingFactor(curLv) : 1.0;
+        for (let i = 0; i < amount; i++) {
+          if (pFactor < 1.0 && !rng.chance(pFactor)) continue;
+          const res = trainSpecificPitch(player, targetPitch);
+          if (res.learnedNew) {
+            onSpecialProgress?.(
+              `【新球種習得！】${player.name}が${res.label}を習得！`,
+              `指定変化球練習の成果で${res.label}（Lv.${res.level}）を新たに覚えました。`,
+            );
+          } else if (res.leveledUp && res.level >= 4) {
+            onSpecialProgress?.(
+              `【変化球成長】${player.name}の${res.label}がLv.${res.level}へ！`,
+              '指定変化球の磨き込みにより変化量が増しました。',
+            );
+          }
         }
         break;
       }
-      default:
-        p.control = clamp(p.control + amount, 15, 99);
-        p.stamina = clamp(p.stamina + amount, 18, 99);
-        if (rng.chance(0.35)) p.velocity = clamp(p.velocity + 1, 128, 165);
+      default: {
+        // バランス練習：制球・スタミナ・球速のいずれかへ分散（1回=最大+1）
+        for (let i = 0; i < amount; i++) {
+          const roll = rng.next();
+          if (roll < 0.45) {
+            p.control = tryIncStat(p.control, 15, 99, 1);
+          } else if (roll < 0.85) {
+            p.stamina = tryIncStat(p.stamina, 18, 99, 1);
+          } else if (rng.chance(0.45 * getVelocityDiminishingFactor(p.velocity))) {
+            p.velocity = clamp(p.velocity + 1, 128, 165);
+          }
+        }
         break;
+      }
     }
     return;
   }
@@ -922,25 +987,29 @@ function applyFocusedGrowth(
   const b = player.batter;
   switch (focus) {
     case 'CONTACT':
-      b.contact = clamp(b.contact + amount + 1, 15, 99);
+      b.contact = tryIncStat(b.contact, 15, 99, amount);
       break;
     case 'POWER':
-      b.power = clamp(b.power + amount + 1, 15, 99);
-      if (b.power >= 78 && b.trajectory < 4 && rng.chance(0.25)) {
+      b.power = tryIncStat(b.power, 15, 99, amount);
+      if (b.power >= 78 && b.trajectory < 4 && rng.chance(0.08)) {
         b.trajectory = (b.trajectory + 1) as 1 | 2 | 3 | 4;
       }
       break;
     case 'SPEED':
-      b.speed = clamp(b.speed + amount + 1, 15, 99);
+      b.speed = tryIncStat(b.speed, 15, 99, amount);
       break;
     case 'FIELDING':
-      b.fielding = clamp(b.fielding + amount + 1, 15, 99);
-      b.catching = clamp(b.catching + amount, 15, 99);
+      for (let i = 0; i < amount; i++) {
+        if (rng.chance(0.6)) {
+          b.fielding = tryIncStat(b.fielding, 15, 99, 1);
+        } else {
+          b.catching = tryIncStat(b.catching, 15, 99, 1);
+        }
+      }
       break;
     case 'SUB_POSITION': {
       const targetPos = player.trainingTargetPosition ?? 'OF';
       const res = trainPositionFit(player, targetPos, amount);
-      b.fielding = clamp(b.fielding + Math.max(0, amount - 1), 15, 99);
       if (res.acquiredNew) {
         onSpecialProgress?.(
           `【サブポジ習得！】${player.name}が${res.label}の守備適性を獲得！`,
@@ -949,12 +1018,14 @@ function applyFocusedGrowth(
       }
       break;
     }
-    default:
-      b.contact = clamp(b.contact + amount, 15, 99);
-      b.power = clamp(b.power + amount, 15, 99);
-      b.speed = clamp(b.speed + Math.max(0, amount - 1), 15, 99);
-      b.fielding = clamp(b.fielding + amount, 15, 99);
+    default: {
+      // バランス練習：ミ・パ・走・守・捕のいずれか1項目を1回につき+1
+      for (let i = 0; i < amount; i++) {
+        const key = rng.pick(['contact', 'power', 'speed', 'fielding', 'catching'] as const);
+        b[key] = tryIncStat(b[key], 15, 99, 1);
+      }
       break;
+    }
   }
 }
 
@@ -989,7 +1060,11 @@ export function processDailyConditionAndTraining(
     const trainLv = team.facilities.training;
     const coachBonus = getCoachBonusForPlayer(team, player);
     const analysisMult = getTeamAnalysisMult(team);
-    const trainMult = (1 + (trainLv - 1) * 0.15) * coachBonus.trainingMult;
+    const typeMult = getAbilityTypeTrainingMultiplier(player, player.trainingFocus);
+    // 練習施設倍率(Lv1=1.00〜Lv5=1.32) × コーチ育成力(D=0.92〜S=1.32) × 能力タイプ補正(0.78〜1.25)
+    const trainMult = (1 + (trainLv - 1) * 0.08) * coachBonus.trainingMult * typeMult;
+    // 60試合短縮モードでも1シーズンあたりの総成長量が143試合制と同等になるようスケーリング
+    const seasonScale = 143 / state.config.gamesPerSeason;
     const growthPhase = getPlayerGrowthPhase(player);
     const teamRank = teamRankMap.get(team.id) ?? 3;
 
@@ -1040,17 +1115,14 @@ export function processDailyConditionAndTraining(
       player.condition = clamp(player.condition + delta, -2, 2) as -2 | -1 | 0 | 1 | 2;
     }
 
-    // 5. サブポジ・指定変化球・コーチ特能練習は全年齢で進捗
-    const isSpecialDrill =
-      player.trainingFocus === 'SUB_POSITION' || player.trainingFocus === 'PITCH_LEARN';
+    // 5. 個人練習の進捗（パワプロ実測準拠：Sコーチ＋成長期＋得意能力で年間 基礎+10 / 変化球+3 程度）
     if (player.trainingFocus === 'COACH_ABILITY') {
       const learnableList = getCoachLearnableAbilitiesForPlayer(team, player);
       const targetEntry =
         learnableList.find((x) => x.ability.id === player.trainingTargetAbilityId) ??
         learnableList[0];
       if (targetEntry) {
-        // コーチ育成力・分析力・施設Lvが高いほど特能習得が早い（約30〜55試合相当で習得）
-        const learnChance = 0.016 * trainMult * analysisMult;
+        const learnChance = 0.015 * trainMult * analysisMult * seasonScale;
         if (rng.chance(learnChance)) {
           if (grantSpecialAbility(player, targetEntry.ability.id)) {
             player.trainingFocus = 'BALANCED';
@@ -1067,8 +1139,15 @@ export function processDailyConditionAndTraining(
           }
         }
       }
-    } else if (isSpecialDrill) {
-      const drillChance = (player.age <= 26 ? 0.026 : 0.018) * trainMult;
+    } else if (player.trainingFocus === 'SUB_POSITION') {
+      // サブポジ・コンバート練習は全年齢で進捗（1シーズンで新規習得〜適性UP可能）
+      const phaseMult =
+        growthPhase.phase === 'GROWTH'
+          ? 1.0
+          : growthPhase.phase === 'PRE_GROWTH'
+            ? 0.85
+            : 0.55;
+      const drillChance = 0.016 * phaseMult * trainMult * seasonScale;
       if (rng.chance(drillChance)) {
         applyFocusedGrowth(player, 1, rng, (title, detail) => {
           if (player.teamId === state.userTeamId) {
@@ -1076,11 +1155,28 @@ export function processDailyConditionAndTraining(
           }
         });
       }
+    } else if (player.trainingFocus === 'PITCH_LEARN' || player.trainingFocus === 'BREAKING') {
+      // 変化球練習：Sコーチ＋成長期＋得意タイプで年間 約+3レベル（Lv5以上・成長期前は鈍化）
+      const phaseMult =
+        growthPhase.phase === 'GROWTH'
+          ? 1.0
+          : growthPhase.phase === 'PRE_GROWTH'
+            ? 0.45
+            : 0.3;
+      const rosterBase = player.rosterStatus === 'NI_GUN' ? 0.0088 : 0.0076;
+      const pitchChance = rosterBase * phaseMult * trainMult * seasonScale;
+      if (rng.chance(pitchChance)) {
+        applyFocusedGrowth(player, 1, rng, (title, detail) => {
+          if (player.teamId === state.userTeamId) {
+            onNews({ year: state.year, dateLabel, category: 'RECORD', title, detail });
+          }
+        });
+      }
     } else if (growthPhase.phase === 'GROWTH' || growthPhase.phase === 'PRE_GROWTH') {
-      // 成長期は高効率・成長期前は控えめな確率で基礎練習が進捗（2軍＋コーチ育成力を反映）
-      const phaseMult = growthPhase.phase === 'GROWTH' ? 1.15 : 0.5;
-      const baseGrowthChance = (player.rosterStatus === 'NI_GUN' ? 0.024 : 0.015) * phaseMult;
-      if (rng.chance(baseGrowthChance * trainMult)) {
+      // 基礎練習：Sコーチ＋成長期＋得意タイプで年間 約+10（ランクC 65以上・成長期前は鈍化）
+      const phaseMult = growthPhase.phase === 'GROWTH' ? 1.0 : 0.42;
+      const baseGrowthChance = (player.rosterStatus === 'NI_GUN' ? 0.025 : 0.021) * phaseMult;
+      if (rng.chance(baseGrowthChance * trainMult * seasonScale)) {
         applyFocusedGrowth(player, 1, rng);
       }
     }
@@ -1148,18 +1244,18 @@ export function processDailyConditionAndTraining(
       if (rng.chance(awakenProb)) {
         player.awakened = true;
         player.potential = clamp(player.potential + 14, 65, 99);
-        applyFocusedGrowth(player, 7, rng);
+        applyFocusedGrowth(player, 3, rng, undefined, false);
         if (player.primaryPosition === 'P' && player.pitcher) {
-          player.pitcher.velocity = clamp(player.pitcher.velocity + rng.int(3, 5), 130, 165);
-          player.pitcher.control = clamp(player.pitcher.control + rng.int(8, 12), 20, 99);
-          player.pitcher.stamina = clamp(player.pitcher.stamina + rng.int(6, 10), 20, 99);
+          player.pitcher.velocity = clamp(player.pitcher.velocity + rng.int(2, 4), 130, 165);
+          player.pitcher.control = clamp(player.pitcher.control + rng.int(7, 11), 20, 99);
+          player.pitcher.stamina = clamp(player.pitcher.stamina + rng.int(5, 9), 20, 99);
           if (player.pitcher.pitches.length > 0) {
             const bestP = rng.pick(player.pitcher.pitches);
             bestP.level = clamp(bestP.level + 1, 1, 7);
           }
         } else {
-          player.batter.contact = clamp(player.batter.contact + rng.int(8, 12), 20, 99);
-          player.batter.power = clamp(player.batter.power + rng.int(8, 12), 20, 99);
+          player.batter.contact = clamp(player.batter.contact + rng.int(7, 11), 20, 99);
+          player.batter.power = clamp(player.batter.power + rng.int(7, 11), 20, 99);
           player.batter.speed = clamp(player.batter.speed + rng.int(4, 7), 20, 99);
           player.batter.fielding = clamp(player.batter.fielding + rng.int(4, 7), 20, 99);
         }
@@ -1426,10 +1522,11 @@ export function applyOffseasonGrowthAndAging(
 ): void {
   const phaseInfo = getPlayerGrowthPhase(player);
   const curve = getAgeCurveDelta(player.age, player.growthType, rng);
-  const trainMult = (1 + (trainingFacilityLv - 1) * 0.15) * coachTrainingMult;
+  const typeMult = getAbilityTypeTrainingMultiplier(player, player.trainingFocus);
+  const trainMult = (1 + (trainingFacilityLv - 1) * 0.08) * coachTrainingMult * typeMult;
 
   const expBonus =
-    player.seasonStats.batting.games >= 50 || player.seasonStats.pitching.games >= 15 ? 1 : 0;
+    player.seasonStats.batting.games >= 50 || player.seasonStats.pitching.games >= 15 ? 0.5 : 0;
 
   // コーチ特能練習はオフシーズンに高確率で指定特能を習得完了
   if (player.trainingFocus === 'COACH_ABILITY' && team) {
@@ -1444,15 +1541,20 @@ export function applyOffseasonGrowthAndAging(
     }
   }
 
-  // サブポジ・指定変化球練習はベテランでもオフに確実に1段階進む
-  if (player.trainingFocus === 'SUB_POSITION' || player.trainingFocus === 'PITCH_LEARN') {
-    applyFocusedGrowth(player, Math.max(2, Math.round(2 * trainMult)), rng);
-  }
-
-  if (curve >= 0) {
+  // サブポジ練習はオフに1段階進捗、変化球系は確率で+1（年間計+3前後を維持）
+  if (player.trainingFocus === 'SUB_POSITION') {
+    applyFocusedGrowth(player, 1, rng);
+  } else if (player.trainingFocus === 'PITCH_LEARN' || player.trainingFocus === 'BREAKING') {
+    const offPitchProb =
+      (phaseInfo.phase === 'GROWTH' ? 0.45 : phaseInfo.phase === 'PRE_GROWTH' ? 0.25 : 0.18) *
+      trainMult;
+    if (rng.chance(clamp(offPitchProb, 0.1, 0.85))) {
+      applyFocusedGrowth(player, 1, rng);
+    }
+  } else if (curve > 0) {
     const gain = Math.max(0, Math.round((curve + expBonus) * trainMult));
     applyFocusedGrowth(player, gain, rng);
-  } else if (phaseInfo.phase === 'DECLINE_EARLY') {
+  } else if (curve < 0 && phaseInfo.phase === 'DECLINE_EARLY') {
     // 衰退期前半（パワプロ実測準拠）：身体能力（球速・スタミナ・走力・肩力）から緩やかに低下し、技術系は粘る
     const decline = curve;
     if (player.primaryPosition === 'P' && player.pitcher) {

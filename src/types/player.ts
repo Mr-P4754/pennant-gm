@@ -11,6 +11,74 @@ export type BatHand = 'R' | 'L' | 'S'; // S = 両打ち
 /** 成長タイプ（パワプロ準拠5段階：超早熟〜超晩成） */
 export type GrowthType = 'SUPER_EARLY' | 'EARLY' | 'NORMAL' | 'LATE' | 'SUPER_LATE';
 
+/** パワプロペナント準拠：選手の能力タイプ（投手4種・野手6種） */
+export type PitcherAbilityType = 'FASTBALL' | 'CONTROL' | 'ORTHODOX' | 'FINESSE';
+export type BatterAbilityType =
+  | 'BALANCE'
+  | 'CONTACT'
+  | 'POWER'
+  | 'SPEED'
+  | 'DEFENSE'
+  | 'ATHLETE';
+export type AbilityType = PitcherAbilityType | BatterAbilityType;
+
+/** 潜在能力アイテムの状態 */
+export type PotentialItemStatus = 'LOCKED' | 'UNLOCKED' | 'FAILED';
+
+/** 潜在能力の解放条件種別 */
+export type PotentialTriggerType =
+  | 'FIRST_HIT'
+  | 'FIRST_HR'
+  | 'SEASON_HITS'
+  | 'SEASON_HR'
+  | 'SEASON_SB'
+  | 'SEASON_PA'
+  | 'CAREER_HITS'
+  | 'FIRST_WIN'
+  | 'FIRST_SAVE_HOLD'
+  | 'SEASON_IP'
+  | 'SEASON_SO'
+  | 'SEASON_WINS'
+  | 'SEASON_GAMES_P';
+
+/** 潜在能力で上昇する能力系統（クリア前から種類は可視、上昇量は開花後に開示） */
+export type PotentialRewardStat =
+  | 'CONTACT'
+  | 'POWER'
+  | 'SPEED'
+  | 'ARM'
+  | 'FIELDING'
+  | 'CATCHING'
+  | 'TRAJECTORY'
+  | 'VELOCITY'
+  | 'CONTROL'
+  | 'STAMINA'
+  | 'BREAKING';
+
+/** パワプロ2026準拠：潜在能力アイテム（年齢/年数期限・隠れ潜在対応） */
+export interface PotentialItem {
+  id: string;
+  label: string;
+  rewardStat: PotentialRewardStat;
+  /** 開花時の能力上昇量（未開花時はUI非公開） */
+  rewardAmount: number;
+  triggerType: PotentialTriggerType;
+  /** 143試合基準の目標値（60試合制時は自動スケーリング） */
+  targetValue: number;
+  conditionLabel: string;
+  /** 年齢制限（この年齢を超えると失敗扱い） */
+  maxAge?: number;
+  /** プロ年数制限（この年数を超えると失敗扱い） */
+  maxProYears?: number;
+  status: PotentialItemStatus;
+  /** 隠れ潜在（重ねアイテム）：開花時に追加報酬または上位潜在を展開 */
+  hasHiddenChain?: boolean;
+  hiddenBonusStat?: PotentialRewardStat;
+  hiddenBonusAmount?: number;
+  /** 開花時に表示する結果サマリー */
+  unlockedSummary?: string;
+}
+
 /** 個人練習方針 */
 export type TrainingFocus =
   | 'BALANCED'
@@ -171,6 +239,10 @@ export interface Player {
   injuryDays: number;
 
   growthType: GrowthType;
+  /** 能力タイプ（練習効率補正＆潜在能力の出現傾向に影響） */
+  abilityType?: AbilityType;
+  /** 潜在能力アイテム一覧（条件達成で開花、期限超過で失敗） */
+  potentials?: PotentialItem[];
   potential: number;
   trainingFocus: TrainingFocus;
   /** サブポジ／守備適性アップ練習の指定ポジション */
