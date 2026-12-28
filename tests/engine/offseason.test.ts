@@ -2,6 +2,13 @@ import { describe, expect, it } from 'vitest';
 import { getTeamPlayers } from '../../src/engine/aiManager';
 import { createNewGameState } from '../../src/engine/generator';
 import {
+  awardSeasonPerformanceAbilities,
+  ensureTeamCoaches,
+  getCoachLearnableAbilitiesForPlayer,
+  grantSpecialAbility,
+} from '../../src/engine/growth';
+import {
+  advanceOffseasonStage,
   assessTradeProposal,
   ensureOffseasonState,
   evaluateTradeValue,
@@ -16,6 +23,7 @@ import {
   signFreeAgentPlayer,
   submitUserDraftPick,
 } from '../../src/engine/offseason';
+import { PRNG } from '../../src/engine/prng';
 import { startNextSeason } from '../../src/engine/seasonRunner';
 
 describe('Phase 3: オフシーズン補強（ドラフト・契約更改・FA・トレード・助っ人外国人）', () => {
@@ -155,5 +163,55 @@ describe('Phase 3: オフシーズン補強（ドラフト・契約更改・FA�
       expect(state.players[targetLow.id].teamId).toBe('OSK');
       expect(state.players[mySorted[0].id].teamId).toBe(oppTeamId);
     }
+  });
+
+  it('ストーブリーグの不可逆スケジュール進行・コーチ特能練習・シーズン成績による青特自動取得が正常動作する', () => {
+    const state = createNewGameState(
+      { gamesPerSeason: 60, bankruptcyMode: 'penalty', autoRosterForUser: false },
+      'HRS',
+      'p3_stove_ability',
+      20261201,
+    );
+    state.phase = 'OFF_SEASON';
+    const off = ensureOffseasonState(state, true);
+    expect(off.stage).toBe('DRAFT');
+
+    // 不可逆進行：DRAFT -> CONTRACTS -> FA -> FREE_AGENTS -> WINTER_LEAGUE -> SPRING_CAMP
+    expect(advanceOffseasonStage(state).nextStage).toBe('CONTRACTS');
+    expect(state.offseason!.draftCompleted).toBe(true);
+    expect(advanceOffseasonStage(state).nextStage).toBe('FA');
+    expect(state.offseason!.contractsCompleted).toBe(true);
+    expect(advanceOffseasonStage(state).nextStage).toBe('FREE_AGENTS');
+    expect(state.offseason!.faMarket.every((f) => f.signedByTeamId !== null)).toBe(true);
+    expect(advanceOffseasonStage(state).nextStage).toBe('WINTER_LEAGUE');
+    expect(advanceOffseasonStage(state).nextStage).toBe('SPRING_CAMP');
+    // 最終ステージ以降は進めない
+    expect(advanceOffseasonStage(state).ok).toBe(false);
+
+    // コーチ特能練習：コーチが持つ青特が未習得リストとして抽出され、対立赤特を消しつつ付与できる
+    const team = state.teams.HRS;
+    ensureTeamCoaches(team);
+    const batter = getTeamPlayers('HRS', state.players).find((p) => p.primaryPosition !== 'P')!;
+    batter.specialAbilities = ['CLUTCH_DOWN'];
+    const learnable = getCoachLearnableAbilitiesForPlayer(team, batter);
+    expect(learnable.length).toBeGreaterThan(0);
+
+    expect(grantSpecialAbility(batter, 'CLUTCH_UP')).toBe(true);
+    expect(batter.specialAbilities.includes('CLUTCH_UP')).toBe(true);
+    expect(batter.specialAbilities.includes('CLUTCH_DOWN')).toBe(false);
+
+    // シーズン成績による青特自動取得（60試合制での強打者成績 → パワーヒッター取得）
+    batter.batter.power = 82;
+    batter.specialAbilities = [];
+    batter.seasonStats.batting.hr = 22;
+    batter.seasonStats.batting.rbi = 55;
+    batter.seasonStats.batting.pa = 220;
+    batter.seasonStats.batting.ab = 200;
+    batter.seasonStats.batting.hits = 68;
+    const newsTitles: string[] = [];
+    awardSeasonPerformanceAbilities(state, new PRNG(555), (n) => newsTitles.push(n.title));
+    expect(batter.specialAbilities.includes('POWER_HITTER')).toBe(true);
+    expect(batter.specialAbilities.includes('AVERAGE_HITTER')).toBe(true);
+    expect(newsTitles.length).toBeGreaterThanOrEqual(2);
   });
 });

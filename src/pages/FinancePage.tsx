@@ -571,26 +571,36 @@ export function FinancePage() {
         </div>
       )}
 
-      {/* ========================================================================
-          タブ3: ウィンターリーグ派遣（パワプロ2026準拠：年最大4名・7リーグ）
-         ======================================================================== */}
-      {tab === 'WINTER_LEAGUE' && (
-        <div className="space-y-4">
-          <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/40 bg-cyan-500/10 p-3 text-xs text-cyan-100">
-            <div>
-              <strong className="text-cyan-300">ウィンターリーグ海外派遣（年最大4名・生涯1回）</strong>
-              <p className="mt-0.5 text-[11px] text-cyan-100/85">
-                対象：全盛期前（成長期前・成長期）／総合74未満／日本人／健康な若手選手。
-                ※疲労が高いと派遣中のケガリスクが上がります（医療設備Lvで軽減）。
-              </p>
-            </div>
-            <div className="rounded-lg border border-cyan-400/50 bg-slate-950/80 px-3 py-1.5 text-center tabular-nums">
-              <div className="text-[10px] text-cyan-300">今季 残派遣枠</div>
-              <div className="text-base font-black text-white">
-                {wlRemaining} / {MAX_WINTER_LEAGUE_PER_YEAR}名
+          {/* ========================================================================
+              タブ3: ウィンターリーグ（12月中旬ストーブリーグ日程で実施・ここでは解放状況＆適格選手確認）
+             ======================================================================== */}
+          {tab === 'WINTER_LEAGUE' && (
+            <div className="space-y-4">
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-cyan-500/40 bg-cyan-500/10 p-3 text-xs text-cyan-100">
+                <div>
+                  <strong className="text-cyan-300">ウィンターリーグ海外派遣（12月中旬 ストーブリーグ日程限定）</strong>
+                  <p className="mt-0.5 text-[11px] text-cyan-100/85">
+                    実際の派遣実行はオフシーズンの「12月中旬 ウィンターリーグ」日程で行います（年最大4名・生涯1回）。
+                    ここでは各リーグの解放条件と派遣適格選手の事前確認ができます。
+                  </p>
+                </div>
+                {game.phase === 'OFF_SEASON' && game.offseason?.stage === 'WINTER_LEAGUE' ? (
+                  <Link
+                    to="/offseason"
+                    className="inline-flex h-9 items-center gap-1 rounded-lg bg-cyan-400 px-3 text-xs font-black text-slate-950 hover:bg-cyan-300"
+                  >
+                    <Plane className="h-3.5 w-3.5" />
+                    今すぐストーブリーグで派遣する
+                  </Link>
+                ) : (
+                  <div className="rounded-lg border border-cyan-400/50 bg-slate-950/80 px-3 py-1.5 text-center tabular-nums">
+                    <div className="text-[10px] text-cyan-300">今季 残派遣枠</div>
+                    <div className="text-base font-black text-white">
+                      {wlRemaining} / {MAX_WINTER_LEAGUE_PER_YEAR}名
+                    </div>
+                  </div>
+                )}
               </div>
-            </div>
-          </div>
 
           {lastWlResult && (
             <div className="flex items-center gap-2 rounded-xl border border-amber-400/50 bg-amber-500/15 px-3.5 py-2.5 text-xs font-bold text-amber-200">
@@ -693,7 +703,13 @@ export function FinancePage() {
 
                     <button
                       type="button"
-                      disabled={!canSend}
+                      disabled={
+                        !(
+                          game.phase === 'OFF_SEASON' &&
+                          game.offseason?.stage === 'WINTER_LEAGUE' &&
+                          canSend
+                        )
+                      }
                       onClick={async () => {
                         const res = await dispatchWinterLeague(p.id, selectedLeague.id);
                         if (res.ok && res.summary) {
@@ -705,13 +721,17 @@ export function FinancePage() {
                       }}
                       className="shrink-0 rounded-lg bg-cyan-500 px-2.5 py-1.5 text-[11px] font-black text-slate-950 hover:bg-cyan-400 disabled:bg-slate-800 disabled:text-slate-500"
                     >
-                      {!elig.eligible
-                        ? elig.reason
-                        : !isSelectedLeagueUnlocked
-                          ? '未解放'
-                          : wlRemaining <= 0
-                            ? '枠終了'
-                            : '派遣する'}
+                      {!(game.phase === 'OFF_SEASON' && game.offseason?.stage === 'WINTER_LEAGUE')
+                        ? elig.eligible
+                          ? '12月派遣可'
+                          : elig.reason
+                        : !elig.eligible
+                          ? elig.reason
+                          : !isSelectedLeagueUnlocked
+                            ? '未解放'
+                            : wlRemaining <= 0
+                              ? '枠終了'
+                              : '派遣する'}
                     </button>
                   </div>
                 );

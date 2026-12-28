@@ -11,6 +11,7 @@ import type {
   FaMarketPlayer,
   ForeignCandidate,
   GameState,
+  OffseasonStage,
   OffseasonState,
 } from '../types/game';
 import {
@@ -50,6 +51,58 @@ const BATTER_POSITIONS: Exclude<Position, 'P'>[] = [
   'CF',
   'RF',
 ];
+
+/** パワプロ準拠の不可逆ストーブリーグ日程順 */
+export const OFFSEASON_STAGE_ORDER: OffseasonStage[] = [
+  'DRAFT',
+  'CONTRACTS',
+  'FA',
+  'FREE_AGENTS',
+  'WINTER_LEAGUE',
+  'SPRING_CAMP',
+];
+
+export const OFFSEASON_STAGE_META: Record<
+  OffseasonStage,
+  { dateLabel: string; title: string; shortLabel: string; desc: string }
+> = {
+  DRAFT: {
+    dateLabel: '10月下旬',
+    title: 'ドラフト会議',
+    shortLabel: 'ドラフト',
+    desc: '1位競合抽選〜5巡指名。4位以下指名＆前季Bクラスで「入団前の急成長」のチャンス！',
+  },
+  CONTRACTS: {
+    dateLabel: '11月上旬',
+    title: '契約更改・戦力外',
+    shortLabel: '契約更改',
+    desc: '自球団選手の年俸交渉と戦力外通告（自由契約）を行います。',
+  },
+  FA: {
+    dateLabel: '11月下旬',
+    title: 'FA交渉',
+    shortLabel: 'FA交渉',
+    desc: '他球団のFA宣言選手へ獲得オファーを出せます（終了時に未契約FAは他球団決定）。',
+  },
+  FREE_AGENTS: {
+    dateLabel: '12月上旬',
+    title: '自由契約・助っ人',
+    shortLabel: '自由契約/助っ人',
+    desc: '戦力外選手（トライアウト）および新外国人助っ人の獲得交渉を行います。',
+  },
+  WINTER_LEAGUE: {
+    dateLabel: '12月中旬',
+    title: 'ウィンターリーグ',
+    shortLabel: 'ウィンターL',
+    desc: '若手を最大4名まで海外冬季リーグへ派遣できます（終了後キャンプインへ）。',
+  },
+  SPRING_CAMP: {
+    dateLabel: '2月',
+    title: '春季キャンプ・最終調整',
+    shortLabel: '春季キャンプ',
+    desc: '入団前の急成長発表・トレード最終調整を行い、新シーズン開幕へ進みます！',
+  },
+};
 
 /** ドラフト契約金（巡目別・万円） */
 export const DRAFT_SIGNING_BONUSES: Record<number, number> = {
@@ -445,6 +498,20 @@ export function ensureOffseasonState(state: GameState, forceRebuildForOffseason 
     !forceRebuildForOffseason &&
     state.offseason.year === state.year
   ) {
+    // 既存セーブ互換：新フィールドが未定義なら補完
+    if (!state.offseason.stage) {
+      state.offseason.stage = state.offseason.draftCompleted
+        ? state.offseason.contractsCompleted
+          ? 'FA'
+          : 'CONTRACTS'
+        : 'DRAFT';
+    }
+    if (!Array.isArray(state.offseason.completedStages)) {
+      state.offseason.completedStages = [];
+    }
+    if (!Array.isArray(state.offseason.preEntryGrowthEvents)) {
+      state.offseason.preEntryGrowthEvents = [];
+    }
     return state.offseason;
   }
 
@@ -531,6 +598,9 @@ export function ensureOffseasonState(state: GameState, forceRebuildForOffseason 
 
   const offseason: OffseasonState = {
     year: state.year,
+    stage: isOff ? 'DRAFT' : 'SPRING_CAMP',
+    completedStages: [],
+    preEntryGrowthEvents: [],
     draftProspects,
     draftRound: isOff ? 1 : 0,
     draftCompleted: !isOff,
@@ -1150,4 +1220,177 @@ export function refreshForeignCandidates(state: GameState): { ok: boolean; messa
   );
   state.seed = rng.getSeed();
   return { ok: true, message: '新たな助っ人外国人候補6名をリストアップしました！' };
+}
+
+// =========================================================================
+// 6. パワプロ準拠：ストーブリーグ不可逆進行 ＆「入団前の急成長」イベント
+// =========================================================================
+
+/** 未契約FA選手をCPU球団（元球団残留または他球団移籍）へ自動確定させる */
+function finalizeRemainingFaMarket(state: GameState, rng: PRNG): void {
+  const off = ensureOffseasonState(state);
+  const allTeamIds = Object.keys(state.teams);
+  for (const fa of off.faMarket) {
+    if (fa.signedByTeamId) continue;
+    const p = state.players[fa.playerId];
+    if (!p) continue;
+    const candidates = allTeamIds.filter((id) => id !== state.userTeamId);
+    const destId = rng.chance(0.55) ? fa.fromTeamId : rng.pick(candidates);
+    fa.signedByTeamId = destId;
+    p.teamId = destId;
+    p.salary = fa.demandedSalary;
+  }
+}
+
+/**
+ * パワプロ2026準拠：「入団前の急成長」イベント（春季キャンプ直前に発生）
+ * - 条件：前季順位がBクラス（4位以下）かつドラフト4位以下指名の新人（ウィンターリーグ未参加）
+ * - 下位指名ルーキーがプロ入り直前に大きく能力底上げされるロマンイベント
+ */
+export function triggerPreEntryRapidGrowth(state: GameState, rng: PRNG): string[] {
+  const off = ensureOffseasonState(state);
+  const events: string[] = [];
+
+  const cu = computeLeagueStandings(state, 'CU');
+  const pf = computeLeagueStandings(state, 'PF');
+  const rankMap = new Map<string, number>();
+  for (const row of [...cu, ...pf]) {
+    rankMap.set(row.teamId, row.rank);
+  }
+
+  // Bクラス（4位以下）球団の4位・5位指名ルーキーを抽出（WL参加済みは除外）
+  const eligibleRookies: Array<{ prospect: DraftProspect; teamRank: number }> = [];
+  for (const pr of off.draftProspects) {
+    if (!pr.draftedByTeamId || !pr.draftRound || pr.draftRound < 4) continue;
+    const teamRank = rankMap.get(pr.draftedByTeamId) ?? 3;
+    if (teamRank < 4) continue;
+    const player = state.players[pr.id];
+    if (!player || player.winterLeagueDone) continue;
+    eligibleRookies.push({ prospect: pr, teamRank });
+  }
+
+  if (eligibleRookies.length === 0) return events;
+
+  // 自球団がBクラスで4位以下指名していれば優先枠として高確率（最下位85% / 5位70% / 4位55%）で選出
+  const userCandidates = eligibleRookies.filter(
+    (e) => e.prospect.draftedByTeamId === state.userTeamId,
+  );
+  const chosen: DraftProspect[] = [];
+
+  if (userCandidates.length > 0) {
+    const uRank = userCandidates[0].teamRank;
+    const prob = uRank >= 6 ? 0.85 : uRank === 5 ? 0.7 : 0.55;
+    if (rng.chance(prob)) {
+      chosen.push(rng.pick(userCandidates).prospect);
+    }
+  }
+
+  // リーグ全体で最大2名まで選出
+  const otherCandidates = rng.shuffle(
+    eligibleRookies.filter((e) => !chosen.includes(e.prospect)),
+  );
+  for (const cand of otherCandidates) {
+    if (chosen.length >= 2) break;
+    if (rng.chance(0.45)) chosen.push(cand.prospect);
+  }
+
+  for (const pr of chosen) {
+    const p = state.players[pr.id];
+    const team = pr.draftedByTeamId ? state.teams[pr.draftedByTeamId] : null;
+    if (!p || !team) continue;
+
+    p.potential = clamp(p.potential + 14, 72, 99);
+    const gains: string[] = [];
+    if (p.primaryPosition === 'P' && p.pitcher) {
+      const vGain = rng.int(4, 6);
+      const cGain = rng.int(10, 14);
+      const sGain = rng.int(9, 13);
+      p.pitcher.velocity = clamp(p.pitcher.velocity + vGain, 132, 165);
+      p.pitcher.control = clamp(p.pitcher.control + cGain, 20, 99);
+      p.pitcher.stamina = clamp(p.pitcher.stamina + sGain, 20, 99);
+      if (p.pitcher.pitches.length > 0) {
+        p.pitcher.pitches[0].level = clamp(p.pitcher.pitches[0].level + 1, 1, 7);
+      }
+      gains.push(`球速+${vGain}`, `コン+${cGain}`, `スタ+${sGain}`);
+    } else {
+      const mGain = rng.int(10, 15);
+      const pGain = rng.int(10, 15);
+      const spGain = rng.int(7, 11);
+      const fGain = rng.int(7, 11);
+      p.batter.contact = clamp(p.batter.contact + mGain, 20, 99);
+      p.batter.power = clamp(p.batter.power + pGain, 20, 99);
+      p.batter.speed = clamp(p.batter.speed + spGain, 20, 99);
+      p.batter.fielding = clamp(p.batter.fielding + fGain, 20, 99);
+      gains.push(`ミ+${mGain}`, `パ+${pGain}`, `走+${spGain}`, `守+${fGain}`);
+    }
+
+    const msg = `【入団前の急成長！】${team.shortName}・ドラフト${pr.draftRound}位 ${p.name}（${p.age}歳）が入団直前に急成長！（${gains.join('・')}）`;
+    events.push(msg);
+    state.news.unshift({
+      id: `pre_growth_${state.year}_${p.id}`,
+      year: state.year,
+      dateLabel: '春季キャンプ前',
+      category: 'RECORD',
+      title: msg,
+      detail: '前季Bクラス球団の下位指名ルーキーがオフの猛練習で大化けしました！',
+    });
+  }
+
+  if (state.news.length > 80) state.news.length = 80;
+  off.preEntryGrowthEvents = events;
+  return events;
+}
+
+/**
+ * ストーブリーグの日程を次のステージへ不可逆的に進める。
+ * 戻ることはできず、未完了の締切処理（CPUドラフト・未更改一括更改・未契約FA決定・入団前急成長）を自動精算する。
+ */
+export function advanceOffseasonStage(state: GameState): {
+  ok: boolean;
+  nextStage: OffseasonStage;
+  message: string;
+  preEntryEvents?: string[];
+} {
+  const off = ensureOffseasonState(state);
+  const currentIdx = OFFSEASON_STAGE_ORDER.indexOf(off.stage);
+  if (currentIdx < 0 || currentIdx >= OFFSEASON_STAGE_ORDER.length - 1) {
+    return {
+      ok: false,
+      nextStage: off.stage,
+      message: 'すでに春季キャンプ（最終日程）に到達しています',
+    };
+  }
+
+  const rng = new PRNG(state.seed);
+  const finishedStage = off.stage;
+
+  // 各ステージ終了時の不可逆な締切処理
+  if (finishedStage === 'DRAFT' && !off.draftCompleted) {
+    finishDraftConference(state);
+  } else if (finishedStage === 'CONTRACTS' && !off.contractsCompleted) {
+    renewAllRemainingContracts(state);
+  } else if (finishedStage === 'FA') {
+    finalizeRemainingFaMarket(state, rng);
+  }
+
+  if (!off.completedStages.includes(finishedStage)) {
+    off.completedStages.push(finishedStage);
+  }
+
+  const nextStage = OFFSEASON_STAGE_ORDER[currentIdx + 1];
+  off.stage = nextStage;
+
+  let preEntryEvents: string[] | undefined;
+  if (nextStage === 'SPRING_CAMP') {
+    preEntryEvents = triggerPreEntryRapidGrowth(state, rng);
+  }
+
+  state.seed = rng.getSeed();
+  const meta = OFFSEASON_STAGE_META[nextStage];
+  return {
+    ok: true,
+    nextStage,
+    message: `${meta.dateLabel}「${meta.title}」へ進みました`,
+    preEntryEvents,
+  };
 }

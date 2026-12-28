@@ -99,9 +99,24 @@ export interface ForeignCandidate {
   signed: boolean;
 }
 
+/** パワプロ準拠：不可逆ストーブリーグ進行ステージ */
+export type OffseasonStage =
+  | 'DRAFT'
+  | 'CONTRACTS'
+  | 'FA'
+  | 'FREE_AGENTS'
+  | 'WINTER_LEAGUE'
+  | 'SPRING_CAMP';
+
 /** オフシーズン・補強システムの状態（既存セーブはアクセス時に自動補完） */
 export interface OffseasonState {
   year: number;
+  /** 現在のストーブリーグ日程ステージ（不可逆進行） */
+  stage: OffseasonStage;
+  /** 終了済みステージ履歴 */
+  completedStages: OffseasonStage[];
+  /** 春季キャンプ突入時に発生した「入団前の急成長」イベントログ */
+  preEntryGrowthEvents: string[];
   draftProspects: DraftProspect[];
   /** 現在のドラフト巡目（1〜5、完了時は0） */
   draftRound: number;

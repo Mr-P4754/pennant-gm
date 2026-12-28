@@ -8,6 +8,7 @@ import {
 import {
   ALL_PITCH_CATEGORIES,
   ALL_TRAINING_POSITIONS,
+  getCoachLearnableAbilitiesForPlayer,
   getPlayerGrowthPhase,
   GROWTH_TYPE_LABELS,
   TRAINING_FOCUS_LABELS,
@@ -51,6 +52,7 @@ const BATTER_FOCUSES: TrainingFocus[] = [
   'SPEED',
   'FIELDING',
   'SUB_POSITION',
+  'COACH_ABILITY',
 ];
 const PITCHER_FOCUSES: TrainingFocus[] = [
   'BALANCED',
@@ -59,6 +61,7 @@ const PITCHER_FOCUSES: TrainingFocus[] = [
   'STAMINA',
   'BREAKING',
   'PITCH_LEARN',
+  'COACH_ABILITY',
 ];
 
 type SheetTab = 'MAIN' | 'SUB' | 'GROWTH' | 'PROFILE';
@@ -71,7 +74,7 @@ interface PowerproAbilitySheetProps {
   onChangeTrainingFocus?: (
     playerId: string,
     focus: TrainingFocus,
-    target?: { position?: TrainingTargetPosition; pitch?: PitchCategory },
+    target?: { position?: TrainingTargetPosition; pitch?: PitchCategory; abilityId?: string },
   ) => void;
   onConvertPosition?: (playerId: string, target: TrainingTargetPosition) => void;
 }
@@ -831,6 +834,39 @@ export function PowerproAbilitySheet({
                     })}
                   </select>
                 )}
+
+                {/* コーチ特能練習：自球団コーチ陣が教えられる青特を選択 */}
+                {player.trainingFocus === 'COACH_ABILITY' && (() => {
+                  const learnable = getCoachLearnableAbilitiesForPlayer(team ?? undefined, player);
+                  if (learnable.length === 0) {
+                    return (
+                      <span className="text-[11px] font-bold text-slate-400">
+                        （コーチ指導可能な未習得特能なし）
+                      </span>
+                    );
+                  }
+                  const selectedId =
+                    learnable.find((x) => x.ability.id === player.trainingTargetAbilityId)?.ability.id ??
+                    learnable[0].ability.id;
+                  return (
+                    <select
+                      aria-label="習得を目指すコーチ特能"
+                      value={selectedId}
+                      onChange={(e) =>
+                        onChangeTrainingFocus(player.id, 'COACH_ABILITY', {
+                          abilityId: e.target.value,
+                        })
+                      }
+                      className="h-9 rounded-lg border border-cyan-500/50 bg-slate-950 px-2 text-xs font-bold text-cyan-200"
+                    >
+                      {learnable.map((item) => (
+                        <option key={item.ability.id} value={item.ability.id}>
+                          特能: {item.ability.name}（{item.coachRoleLabel}）
+                        </option>
+                      ))}
+                    </select>
+                  );
+                })()}
               </div>
             )}
 

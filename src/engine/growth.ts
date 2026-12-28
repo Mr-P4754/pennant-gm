@@ -1,6 +1,7 @@
-import { SPECIAL_ABILITIES, SPECIAL_ABILITY_MAP } from '../data/abilities';
+import { SPECIAL_ABILITIES, SPECIAL_ABILITY_MAP, type SpecialAbilityDef } from '../data/abilities';
 import { JP_FIRST_NAMES, JP_LAST_NAMES } from '../data/names';
 import type { GameState, NewsItem } from '../types/game';
+import type { GameBoxScore } from '../types/match';
 import type {
   GrowthType,
   PitchCategory,
@@ -19,6 +20,7 @@ import type {
 } from '../types/team';
 import { clamp, PRNG } from './prng';
 import { calcPlayerOverall, getEffectivePositionFit, PITCH_LABELS, POSITION_LABELS } from './rank';
+import { computeLeagueStandings } from './standings';
 
 /** 練習方針の日本語ラベル */
 export const TRAINING_FOCUS_LABELS: Record<TrainingFocus, string> = {
@@ -33,6 +35,7 @@ export const TRAINING_FOCUS_LABELS: Record<TrainingFocus, string> = {
   STAMINA: 'スタミナ強化',
   BREAKING: '変化球総合強化',
   PITCH_LEARN: '指定変化球習得・強化',
+  COACH_ABILITY: 'コーチ特能練習',
 };
 
 /** 選択可能な変化球一覧 */
@@ -394,6 +397,74 @@ export function getCoachBonusForPlayer(
   );
 
   return { trainingMult: multMain + multSub, teachAbilityIds };
+}
+
+/** 球団コーチ陣から、対象選手が「コーチ特能練習」で習得できる特殊能力一覧を返す */
+export function getCoachLearnableAbilitiesForPlayer(
+  team: Team | undefined,
+  player: Player,
+): Array<{ ability: SpecialAbilityDef; coachName: string; coachRoleLabel: string }> {
+  if (!team) return [];
+  const coaches = ensureTeamCoaches(team);
+  const isP = player.primaryPosition === 'P';
+  const targetType = isP ? 'PITCHER' : 'BATTER';
+  const result: Array<{ ability: SpecialAbilityDef; coachName: string; coachRoleLabel: string }> = [];
+  const seen = new Set<string>();
+
+  for (const coach of coaches) {
+    for (const abId of coach.teachAbilityIds) {
+      if (seen.has(abId)) continue;
+      const def = SPECIAL_ABILITY_MAP[abId];
+      if (!def || def.target !== targetType || def.tier === 'RED') continue;
+      if (player.specialAbilities.includes(abId)) continue;
+      seen.add(abId);
+      result.push({
+        ability: def,
+        coachName: coach.name,
+        coachRoleLabel: COACH_ROLE_LABELS[coach.role],
+      });
+    }
+  }
+  return result;
+}
+
+/** 対立する赤特を消去しつつ青特／金特を付与するヘルパー */
+const OPPOSITE_RED_ABILITY: Record<string, string> = {
+  CLUTCH_UP: 'CLUTCH_DOWN',
+  CLUTCH_GOD: 'CLUTCH_DOWN',
+  VS_LEFT_UP: 'VS_LEFT_DOWN',
+  STICKY_BAT: 'STRIKEOUT_PRONE',
+  AVERAGE_HITTER: 'STRIKEOUT_PRONE',
+  PINCH_UP: 'PINCH_DOWN',
+  IRON_HEART: 'PINCH_DOWN',
+  HEAVY_BALL: 'HOMER_PRONE',
+};
+
+export function grantSpecialAbility(player: Player, abilityId: string): boolean {
+  if (player.specialAbilities.includes(abilityId)) return false;
+  const oppRed = OPPOSITE_RED_ABILITY[abilityId];
+  if (oppRed) {
+    player.specialAbilities = player.specialAbilities.filter((id) => id !== oppRed);
+  }
+  player.specialAbilities.push(abilityId);
+  return true;
+}
+
+/** コーチの分析力ランクに基づく弱点克服・指導倍率 */
+const COACH_ANALYSIS_MULT: Record<CoachRank, number> = {
+  S: 1.45,
+  A: 1.25,
+  B: 1.1,
+  C: 1.0,
+  D: 0.85,
+};
+
+function getTeamAnalysisMult(team: Team | undefined): number {
+  if (!team || !team.coaches || team.coaches.length === 0) return 1.0;
+  const avg =
+    team.coaches.reduce((s, c) => s + COACH_ANALYSIS_MULT[c.analysisRank], 0) /
+    team.coaches.length;
+  return avg;
 }
 
 // =========================================================================
@@ -900,6 +971,15 @@ export function processDailyConditionAndTraining(
   dateLabel: string,
   onNews: (item: Omit<NewsItem, 'id'>) => void,
 ): void {
+  // パワプロ2026準拠：各球団の現在順位（Bクラス4位以下は覚醒チャンス増）を事前計算
+  const teamRankMap = new Map<string, number>();
+  for (const row of [
+    ...computeLeagueStandings(state, 'CU'),
+    ...computeLeagueStandings(state, 'PF'),
+  ]) {
+    teamRankMap.set(row.teamId, row.rank);
+  }
+
   for (const player of Object.values(state.players)) {
     if (player.isRetired || !player.teamId) continue;
     const team = state.teams[player.teamId];
@@ -908,8 +988,10 @@ export function processDailyConditionAndTraining(
     const medLv = team.facilities.medical;
     const trainLv = team.facilities.training;
     const coachBonus = getCoachBonusForPlayer(team, player);
+    const analysisMult = getTeamAnalysisMult(team);
     const trainMult = (1 + (trainLv - 1) * 0.15) * coachBonus.trainingMult;
     const growthPhase = getPlayerGrowthPhase(player);
+    const teamRank = teamRankMap.get(team.id) ?? 3;
 
     // 1. ケガ回復カウントダウン
     if (player.injuryDays > 0) {
@@ -958,10 +1040,34 @@ export function processDailyConditionAndTraining(
       player.condition = clamp(player.condition + delta, -2, 2) as -2 | -1 | 0 | 1 | 2;
     }
 
-    // 5. サブポジ・指定変化球練習はベテラン含め全年齢で進捗（若手はさらに早い）
+    // 5. サブポジ・指定変化球・コーチ特能練習は全年齢で進捗
     const isSpecialDrill =
       player.trainingFocus === 'SUB_POSITION' || player.trainingFocus === 'PITCH_LEARN';
-    if (isSpecialDrill) {
+    if (player.trainingFocus === 'COACH_ABILITY') {
+      const learnableList = getCoachLearnableAbilitiesForPlayer(team, player);
+      const targetEntry =
+        learnableList.find((x) => x.ability.id === player.trainingTargetAbilityId) ??
+        learnableList[0];
+      if (targetEntry) {
+        // コーチ育成力・分析力・施設Lvが高いほど特能習得が早い（約30〜55試合相当で習得）
+        const learnChance = 0.016 * trainMult * analysisMult;
+        if (rng.chance(learnChance)) {
+          if (grantSpecialAbility(player, targetEntry.ability.id)) {
+            player.trainingFocus = 'BALANCED';
+            player.trainingTargetAbilityId = undefined;
+            if (player.teamId === state.userTeamId) {
+              onNews({
+                year: state.year,
+                dateLabel,
+                category: 'RECORD',
+                title: `【特能習得！】${player.name}が「${targetEntry.ability.name}」を習得！`,
+                detail: `${targetEntry.coachRoleLabel}（${targetEntry.coachName}）のマンツーマン特能練習が実を結びました。`,
+              });
+            }
+          }
+        }
+      }
+    } else if (isSpecialDrill) {
       const drillChance = (player.age <= 26 ? 0.026 : 0.018) * trainMult;
       if (rng.chance(drillChance)) {
         applyFocusedGrowth(player, 1, rng, (title, detail) => {
@@ -979,8 +1085,9 @@ export function processDailyConditionAndTraining(
       }
     }
 
-    // 5b. コーチからの特殊能力伝授（低確率：成長期前・成長期の若手優先）
+    // 5b. コーチからの自然特殊能力伝授（低確率：成長期前・成長期の若手優先）
     if (
+      player.trainingFocus !== 'COACH_ABILITY' &&
       (growthPhase.phase === 'PRE_GROWTH' || growthPhase.phase === 'GROWTH') &&
       coachBonus.teachAbilityIds.length > 0 &&
       rng.chance(0.0012 * coachBonus.trainingMult)
@@ -996,8 +1103,7 @@ export function processDailyConditionAndTraining(
       });
       if (learnable.length > 0) {
         const gainedId = rng.pick(learnable);
-        player.specialAbilities.push(gainedId);
-        if (player.teamId === state.userTeamId) {
+        if (grantSpecialAbility(player, gainedId) && player.teamId === state.userTeamId) {
           const abName = SPECIAL_ABILITY_MAP[gainedId]?.name ?? gainedId;
           onNews({
             year: state.year,
@@ -1010,26 +1116,299 @@ export function processDailyConditionAndTraining(
       }
     }
 
-    // 6. 低確率の「覚醒イベント」
-    if (!player.awakened && player.age <= 25 && rng.chance(0.00028 * (1 + (trainLv - 1) * 0.12))) {
-      player.awakened = true;
-      player.potential = clamp(player.potential + 12, 60, 99);
-      applyFocusedGrowth(player, 6, rng);
-      if (player.primaryPosition === 'P' && player.pitcher) {
-        player.pitcher.velocity = clamp(player.pitcher.velocity + rng.int(2, 4), 130, 165);
-        player.pitcher.control = clamp(player.pitcher.control + 6, 20, 99);
+    // 6. パワプロ2026準拠：シーズン中の「能力覚醒」イベント
+    // - 成長期前・成長期の未覚醒選手が対象
+    // - 絶好調（ノリノリ）で2.5倍、Bクラス（4位以下）で1.8倍、最下位は2.2倍
+    // - 投手はリリーフ（勝ち継投・抑え）起用、野手は1軍スタメン出場でさらに確率UP
+    if (
+      !player.awakened &&
+      (growthPhase.phase === 'PRE_GROWTH' || growthPhase.phase === 'GROWTH') &&
+      player.age <= 27
+    ) {
+      let awakenProb = 0.00055 * (1 + (trainLv - 1) * 0.12);
+      if (player.condition === 2) awakenProb *= 2.5;
+      else if (player.condition === 1) awakenProb *= 1.35;
+
+      if (teamRank >= 6) awakenProb *= 2.2;
+      else if (teamRank >= 4) awakenProb *= 1.8;
+
+      if (player.primaryPosition === 'P') {
+        const isHighLeverageReliever =
+          team.relieverRoles.closerId === player.id ||
+          team.relieverRoles.setupIds.includes(player.id);
+        if (isHighLeverageReliever) awakenProb *= 1.65;
+        else if (player.rosterStatus === 'ICHI_GUN') awakenProb *= 1.2;
       } else {
-        player.batter.contact = clamp(player.batter.contact + 6, 20, 99);
-        player.batter.power = clamp(player.batter.power + 6, 20, 99);
+        const inLineup =
+          team.lineupNoDH.some((s) => s.playerId === player.id) ||
+          team.lineupDH.some((s) => s.playerId === player.id);
+        if (inLineup) awakenProb *= 1.5;
       }
-      if (player.teamId === state.userTeamId) {
-        onNews({
-          year: state.year,
-          dateLabel,
-          category: 'RECORD',
-          title: `【覚醒！】${player.name}（${player.age}歳）が急成長！`,
-          detail: '潜在能力が一気に開花し、主要能力が大きく向上しました！',
-        });
+
+      if (rng.chance(awakenProb)) {
+        player.awakened = true;
+        player.potential = clamp(player.potential + 14, 65, 99);
+        applyFocusedGrowth(player, 7, rng);
+        if (player.primaryPosition === 'P' && player.pitcher) {
+          player.pitcher.velocity = clamp(player.pitcher.velocity + rng.int(3, 5), 130, 165);
+          player.pitcher.control = clamp(player.pitcher.control + rng.int(8, 12), 20, 99);
+          player.pitcher.stamina = clamp(player.pitcher.stamina + rng.int(6, 10), 20, 99);
+          if (player.pitcher.pitches.length > 0) {
+            const bestP = rng.pick(player.pitcher.pitches);
+            bestP.level = clamp(bestP.level + 1, 1, 7);
+          }
+        } else {
+          player.batter.contact = clamp(player.batter.contact + rng.int(8, 12), 20, 99);
+          player.batter.power = clamp(player.batter.power + rng.int(8, 12), 20, 99);
+          player.batter.speed = clamp(player.batter.speed + rng.int(4, 7), 20, 99);
+          player.batter.fielding = clamp(player.batter.fielding + rng.int(4, 7), 20, 99);
+        }
+        if (player.teamId === state.userTeamId) {
+          onNews({
+            year: state.year,
+            dateLabel,
+            category: 'RECORD',
+            title: `【能力覚醒！】${player.name}（${player.age}歳）が大ブレイク！`,
+            detail:
+              player.condition === 2
+                ? 'ノリノリの好調をきっかけに潜在能力が一気に開花！主要能力が大幅上昇しました！'
+                : '実戦経験と練習の成果で潜在能力が一気に開花し、能力が大幅に向上しました！',
+          });
+        }
+      }
+    }
+
+    // 7. パワプロ2026準拠：「弱点克服」イベント（コーチの分析力・育成力が高いほど発生）
+    if (
+      (growthPhase.phase === 'PRE_GROWTH' || growthPhase.phase === 'GROWTH') &&
+      rng.chance(0.0005 * analysisMult * coachBonus.trainingMult)
+    ) {
+      const redIds = player.specialAbilities.filter(
+        (id) => SPECIAL_ABILITY_MAP[id]?.tier === 'RED',
+      );
+      if (redIds.length > 0) {
+        const removedId = rng.pick(redIds);
+        player.specialAbilities = player.specialAbilities.filter((id) => id !== removedId);
+        if (player.teamId === state.userTeamId) {
+          const abName = SPECIAL_ABILITY_MAP[removedId]?.name ?? removedId;
+          onNews({
+            year: state.year,
+            dateLabel,
+            category: 'RECORD',
+            title: `【弱点克服！】${player.name}が「${abName}」を克服！`,
+            detail: 'コーチ陣の的確な分析と指導により、課題だったマイナス特殊能力を解消しました。',
+          });
+        }
+      } else if (player.primaryPosition === 'P' && player.pitcher) {
+        const p = player.pitcher;
+        const weakKey = p.control <= p.stamina ? 'control' : 'stamina';
+        const gain = rng.int(6, 9);
+        p[weakKey] = clamp(p[weakKey] + gain, 15, 99);
+        if (player.teamId === state.userTeamId) {
+          onNews({
+            year: state.year,
+            dateLabel,
+            category: 'RECORD',
+            title: `【弱点克服！】${player.name}の${weakKey === 'control' ? '制球力' : 'スタミナ'}が大幅改善！`,
+            detail: `課題だった能力を集中的に克服し、+${gain}アップしました。`,
+          });
+        }
+      } else {
+        const b = player.batter;
+        const stats: Array<{ key: 'contact' | 'power' | 'speed' | 'fielding' | 'catching'; label: string; val: number }> = [
+          { key: 'contact', label: 'ミート', val: b.contact },
+          { key: 'power', label: 'パワー', val: b.power },
+          { key: 'speed', label: '走力', val: b.speed },
+          { key: 'fielding', label: '守備力', val: b.fielding },
+          { key: 'catching', label: '捕球', val: b.catching },
+        ];
+        stats.sort((a, x) => a.val - x.val);
+        const weakest = stats[0];
+        const gain = rng.int(6, 9);
+        b[weakest.key] = clamp(b[weakest.key] + gain, 15, 99);
+        if (player.teamId === state.userTeamId) {
+          onNews({
+            year: state.year,
+            dateLabel,
+            category: 'RECORD',
+            title: `【弱点克服！】${player.name}の${weakest.label}が大幅改善！`,
+            detail: `弱点だった${weakest.label}を集中改善し、+${gain}アップしました。`,
+          });
+        }
+      }
+    }
+  }
+}
+
+/**
+ * ④ パワプロ2026準拠：試合中の目覚ましい活躍に応じた特殊能力（青特）自動取得チェック
+ */
+export function checkPostMatchAbilityGains(
+  state: GameState,
+  box: GameBoxScore,
+  rng: PRNG,
+  onNews: (item: Omit<NewsItem, 'id'>) => void,
+): void {
+  const tryGrant = (player: Player, abilityId: string, chance: number, reason: string) => {
+    if (player.specialAbilities.includes(abilityId)) return;
+    if (!rng.chance(chance)) return;
+    if (!grantSpecialAbility(player, abilityId)) return;
+    if (player.teamId === state.userTeamId) {
+      const def = SPECIAL_ABILITY_MAP[abilityId];
+      onNews({
+        year: state.year,
+        dateLabel: box.dateLabel,
+        category: 'RECORD',
+        title: `【試合で特能習得！】${player.name}が「${def?.name ?? abilityId}」を習得！`,
+        detail: `${reason}の活躍が実を結び、新たな特殊能力に目覚めました！`,
+      });
+    }
+  };
+
+  // 野手の試合活躍チェック
+  for (const line of [...box.homeBatters, ...box.awayBatters]) {
+    const p = state.players[line.playerId];
+    if (!p || p.primaryPosition === 'P') continue;
+
+    if (line.hr >= 2) {
+      if (p.specialAbilities.includes('POWER_HITTER') && p.batter.power >= 84) {
+        tryGrant(p, 'ARTIST', 0.1, `1試合${line.hr}本塁打`);
+      } else {
+        tryGrant(p, 'POWER_HITTER', 0.22, `1試合${line.hr}本塁打`);
+      }
+    }
+    if (line.hits >= 3) {
+      tryGrant(p, 'AVERAGE_HITTER', 0.12, `猛打賞（${line.hits}安打）`);
+      if (line.so === 0) {
+        tryGrant(p, 'STICKY_BAT', 0.1, '無三振での猛打賞');
+      }
+    }
+    if (line.rbi >= 3) {
+      tryGrant(p, 'CLUTCH_UP', 0.16, `1試合${line.rbi}打点の勝負強さ`);
+    }
+    if (line.sb >= 2) {
+      tryGrant(p, 'STEAL_UP', 0.25, `1試合${line.sb}盗塁`);
+    }
+  }
+
+  // 投手の試合活躍チェック
+  for (const line of [...box.homePitchers, ...box.awayPitchers]) {
+    const p = state.players[line.playerId];
+    if (!p || !p.pitcher) continue;
+
+    if (line.so >= 8) {
+      if (p.specialAbilities.includes('STRIKEOUT_PITCHER')) {
+        tryGrant(p, 'DOCTOR_K', 0.08, `1試合${line.so}奪三振の快投`);
+      } else {
+        tryGrant(p, 'STRIKEOUT_PITCHER', 0.22, `1試合${line.so}奪三振`);
+      }
+    }
+    if (line.outsPitched >= 21 && line.runsAllowed === 0) {
+      // 7回以上無失点の快投
+      tryGrant(p, p.pitcher.velocity >= 149 ? 'FASTBALL_LIFE' : 'SHARP_BREAK', 0.2, '7回以上無失点の好投');
+      if (line.hrAllowed === 0) {
+        tryGrant(p, 'HEAVY_BALL', 0.12, '被本塁打ゼロの完封級ピッチング');
+      }
+    }
+    if (line.outsPitched >= 3 && line.outsPitched <= 6 && line.runsAllowed === 0 && line.so >= 2) {
+      tryGrant(p, 'PINCH_UP', 0.1, 'リリーフ無失点・奪三振の火消し');
+    }
+  }
+}
+
+/**
+ * ④ パワプロ2026準拠：シーズン通算成績の条件達成による特殊能力（青特・金特）自動取得
+ * 60試合制／143試合制の試合数比率に合わせて閾値を自動スケーリングする。
+ */
+export function awardSeasonPerformanceAbilities(
+  state: GameState,
+  rng: PRNG,
+  onNews: (item: Omit<NewsItem, 'id'>) => void,
+): void {
+  const scale = state.config.gamesPerSeason / 143;
+  const minPA = Math.round(state.config.gamesPerSeason * 3.1);
+  const minOuts = state.config.gamesPerSeason * 3;
+
+  const award = (player: Player, abilityId: string, reason: string) => {
+    if (!grantSpecialAbility(player, abilityId)) return;
+    if (player.teamId === state.userTeamId) {
+      const def = SPECIAL_ABILITY_MAP[abilityId];
+      onNews({
+        year: state.year,
+        dateLabel: 'シーズン表彰',
+        category: 'RECORD',
+        title: `【成績で特能習得！】${player.name}が「${def?.name ?? abilityId}」を取得！`,
+        detail: `${reason}の好成績が評価され、特殊能力を習得しました！`,
+      });
+    }
+  };
+
+  for (const p of Object.values(state.players)) {
+    if (p.isRetired || !p.teamId) continue;
+
+    if (p.primaryPosition === 'P' && p.pitcher) {
+      const sp = p.seasonStats.pitching;
+      if (sp.outsPitched <= 0) continue;
+      const era = (sp.earnedRuns * 27) / sp.outsPitched;
+
+      if (sp.so >= Math.round(145 * scale)) {
+        if (sp.so >= Math.round(185 * scale) && p.specialAbilities.includes('STRIKEOUT_PITCHER')) {
+          award(p, 'DOCTOR_K', `シーズン${sp.so}奪三振`);
+        } else {
+          award(p, 'STRIKEOUT_PITCHER', `シーズン${sp.so}奪三振`);
+        }
+      }
+      if (sp.outsPitched >= minOuts && era <= 2.6) {
+        award(
+          p,
+          rng.chance(0.5) ? 'FASTBALL_LIFE' : 'SHARP_BREAK',
+          `規定投球回・防御率${era.toFixed(2)}`,
+        );
+      }
+      if (sp.outsPitched >= minOuts && sp.hrAllowed <= Math.max(4, Math.round(8 * scale))) {
+        award(p, 'HEAVY_BALL', `規定投球回・被本塁打わずか${sp.hrAllowed}本`);
+      }
+      if (sp.saves + sp.holds >= Math.round(28 * scale) && era <= 2.6) {
+        if (p.specialAbilities.includes('PINCH_UP')) {
+          award(p, 'IRON_HEART', `計${sp.saves}S/${sp.holds}H・防御率${era.toFixed(2)}`);
+        } else {
+          award(p, 'PINCH_UP', `計${sp.saves}S/${sp.holds}H・防御率${era.toFixed(2)}`);
+        }
+      }
+    } else {
+      const sb = p.seasonStats.batting;
+      if (sb.ab <= 0) continue;
+      const avg = sb.hits / sb.ab;
+
+      if (sb.hr >= Math.round(30 * scale) && p.batter.power >= 72) {
+        if (sb.hr >= Math.round(40 * scale) && p.specialAbilities.includes('POWER_HITTER')) {
+          award(p, 'ARTIST', `シーズン${sb.hr}本塁打`);
+        } else {
+          award(p, 'POWER_HITTER', `シーズン${sb.hr}本塁打`);
+        }
+      }
+      if (sb.pa >= minPA && avg >= 0.315) {
+        if (avg >= 0.345 && p.specialAbilities.includes('AVERAGE_HITTER')) {
+          award(p, 'ANOTHER_DIM_CONTACT', `規定打席・打率.${Math.round(avg * 1000)}`);
+        } else {
+          award(p, 'AVERAGE_HITTER', `規定打席・打率.${Math.round(avg * 1000)}`);
+        }
+      }
+      if (sb.rbi >= Math.round(85 * scale)) {
+        if (sb.rbi >= Math.round(105 * scale) && p.specialAbilities.includes('CLUTCH_UP')) {
+          award(p, 'CLUTCH_GOD', `シーズン${sb.rbi}打点`);
+        } else {
+          award(p, 'CLUTCH_UP', `シーズン${sb.rbi}打点`);
+        }
+      }
+      if (sb.sb >= Math.round(20 * scale)) {
+        const sbRate = sb.sb / Math.max(1, sb.sb + sb.cs);
+        if (sbRate >= 0.8) {
+          award(p, 'STEAL_UP', `${sb.sb}盗塁（成功率${Math.round(sbRate * 100)}%）`);
+        }
+      }
+      if (sb.pa >= minPA && sb.so / sb.ab <= 0.115) {
+        award(p, 'STICKY_BAT', `規定打席・三振率${((sb.so / sb.ab) * 100).toFixed(1)}%`);
       }
     }
   }
@@ -1043,6 +1422,7 @@ export function applyOffseasonGrowthAndAging(
   trainingFacilityLv: number,
   rng: PRNG,
   coachTrainingMult = 1.0,
+  team?: Team,
 ): void {
   const phaseInfo = getPlayerGrowthPhase(player);
   const curve = getAgeCurveDelta(player.age, player.growthType, rng);
@@ -1050,6 +1430,19 @@ export function applyOffseasonGrowthAndAging(
 
   const expBonus =
     player.seasonStats.batting.games >= 50 || player.seasonStats.pitching.games >= 15 ? 1 : 0;
+
+  // コーチ特能練習はオフシーズンに高確率で指定特能を習得完了
+  if (player.trainingFocus === 'COACH_ABILITY' && team) {
+    const learnable = getCoachLearnableAbilitiesForPlayer(team, player);
+    const target =
+      learnable.find((x) => x.ability.id === player.trainingTargetAbilityId) ?? learnable[0];
+    if (target && rng.chance(clamp(0.55 * trainMult, 0.4, 0.95))) {
+      if (grantSpecialAbility(player, target.ability.id)) {
+        player.trainingFocus = 'BALANCED';
+        player.trainingTargetAbilityId = undefined;
+      }
+    }
+  }
 
   // サブポジ・指定変化球練習はベテランでもオフに確実に1段階進む
   if (player.trainingFocus === 'SUB_POSITION' || player.trainingFocus === 'PITCH_LEARN') {

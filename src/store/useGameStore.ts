@@ -24,6 +24,7 @@ import {
   upgradeTeamFacility,
 } from '../engine/growth';
 import {
+  advanceOffseasonStage,
   ensureOffseasonState,
   executeTradeProposal,
   finishDraftConference,
@@ -38,7 +39,7 @@ import {
 } from '../engine/offseason';
 import { clamp, PRNG } from '../engine/prng';
 import { commitLiveUserMatch, startNextSeason } from '../engine/seasonRunner';
-import type { GameConfig, GameState, SaveMeta } from '../types/game';
+import type { GameConfig, GameState, OffseasonStage, SaveMeta } from '../types/game';
 import type { GameBoxScore } from '../types/match';
 import type {
   PitchCategory,
@@ -80,12 +81,12 @@ interface GameStoreState {
   setPlayerTrainingFocus: (
     playerId: string,
     focus: TrainingFocus,
-    target?: { position?: TrainingTargetPosition; pitch?: PitchCategory },
+    target?: { position?: TrainingTargetPosition; pitch?: PitchCategory; abilityId?: string },
   ) => Promise<void>;
   bulkSetTrainingFocus: (
     playerIds: string[],
     focus: TrainingFocus | 'AUTO_SMART',
-    target?: { position?: TrainingTargetPosition; pitch?: PitchCategory },
+    target?: { position?: TrainingTargetPosition; pitch?: PitchCategory; abilityId?: string },
   ) => Promise<number>;
   convertPlayerPosition: (
     playerId: string,
@@ -125,7 +126,13 @@ interface GameStoreState {
     leagueId: WinterLeagueId,
   ) => Promise<{ ok: boolean; injured?: boolean; reason?: string; summary?: string }>;
 
-  /** Phase 3: オフシーズン・補強アクション（ドラフト・契約更改・FA・トレード・助っ人） */
+  /** Phase 3: オフシーズン・補強アクション（不可逆ストーブリーグ日程進行・ドラフト・更改・FA・トレード・助っ人） */
+  advanceStoveLeagueStage: () => Promise<{
+    ok: boolean;
+    nextStage?: OffseasonStage;
+    message: string;
+    preEntryEvents?: string[];
+  }>;
   draftPick: (
     prospectId: string,
   ) => Promise<{ ok: boolean; wonLottery?: boolean; completed?: boolean; message: string }>;
@@ -360,6 +367,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
     if (focus === 'PITCH_LEARN') {
       player.trainingTargetPitch = target?.pitch ?? player.trainingTargetPitch ?? 'FORK';
     }
+    if (focus === 'COACH_ABILITY') {
+      player.trainingTargetAbilityId = target?.abilityId ?? player.trainingTargetAbilityId;
+    }
     await saveGameToDB(next);
     set({ game: next });
   },
@@ -412,6 +422,9 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         }
         if (focus === 'PITCH_LEARN') {
           p.trainingTargetPitch = target?.pitch ?? p.trainingTargetPitch ?? 'FORK';
+        }
+        if (focus === 'COACH_ABILITY') {
+          p.trainingTargetAbilityId = target?.abilityId ?? p.trainingTargetAbilityId;
         }
       }
       updated += 1;
@@ -674,6 +687,20 @@ export const useGameStore = create<GameStoreState>((set, get) => ({
         : '海外での実戦経験により大きく成長を遂げました！',
     });
     if (next.news.length > 80) next.news.length = 80;
+    await saveGameToDB(next);
+    set({ game: next, error: null });
+    return res;
+  },
+
+  advanceStoveLeagueStage: async () => {
+    const current = get().game;
+    if (!current) return { ok: false, message: 'ゲームが読み込まれていません' };
+    const next = structuredClone(current);
+    const res = advanceOffseasonStage(next);
+    if (!res.ok) {
+      set({ error: res.message });
+      return res;
+    }
     await saveGameToDB(next);
     set({ game: next, error: null });
     return res;

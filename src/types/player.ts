@@ -23,7 +23,8 @@ export type TrainingFocus =
   | 'CONTROL'
   | 'STAMINA'
   | 'BREAKING'
-  | 'PITCH_LEARN';
+  | 'PITCH_LEARN'
+  | 'COACH_ABILITY';
 
 /** サブポジ・コンバート練習の指定先（外野は共通で 'OF'） */
 export type TrainingTargetPosition = Exclude<Position, 'P'> | 'OF';
@@ -176,6 +177,8 @@ export interface Player {
   trainingTargetPosition?: TrainingTargetPosition;
   /** 指定変化球の習得・強化練習の対象球種 */
   trainingTargetPitch?: PitchCategory;
+  /** コーチ特能練習の習得対象特殊能力ID */
+  trainingTargetAbilityId?: string;
   awakened: boolean;
   /** ウィンターリーグ参加済みフラグ（生涯1回） */
   winterLeagueDone?: boolean;

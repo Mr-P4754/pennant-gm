@@ -11,6 +11,8 @@ import {
 } from './finance';
 import {
   applyOffseasonGrowthAndAging,
+  awardSeasonPerformanceAbilities,
+  checkPostMatchAbilityGains,
   ensureTeamCoaches,
   getCoachBonusForPlayer,
   processDailyConditionAndTraining,
@@ -119,6 +121,7 @@ function simulateSingleScheduleGame(
   game.attendance = attendance;
 
   applyBoxScoreToPlayers(box, state.players, !isPostseason);
+  checkPostMatchAbilityGains(state, box, rng, (item) => pushNews(state, item));
   recordHomeGameRevenue(homeTeam, attendance, state.config.gamesPerSeason);
 
   return box;
@@ -338,6 +341,11 @@ function finalizeSeasonToOffseason(state: GameState): void {
   if (state.teams[pf[0].teamId]) state.teams[pf[0].teamId].hasWonLeague = true;
   if (state.teams[jsChampId]) state.teams[jsChampId].hasWonJapanSeries = true;
 
+  // ④ シーズン成績条件達成による青特・金特の自動取得表彰
+  const awardRng = new PRNG(state.seed ^ 0x51a7c3);
+  awardSeasonPerformanceAbilities(state, awardRng, (item) => pushNews(state, item));
+  state.seed = awardRng.getSeed();
+
   state.history.push({
     year: state.year,
     cuChampionId: cu[0].teamId,
@@ -552,7 +560,7 @@ export function startNextSeason(inputState: GameState): GameState {
     const coachBonus = getCoachBonusForPlayer(team, player);
 
     // 成長タイプ・練習方針・練習施設Lv・コーチ育成力に応じたオフ成長/衰え
-    applyOffseasonGrowthAndAging(player, trainLv, rng, coachBonus.trainingMult);
+    applyOffseasonGrowthAndAging(player, trainLv, rng, coachBonus.trainingMult, team);
     player.injuryDays = 0;
 
     // 年俸の簡易自動改定（ユーザーが契約更改済みの選手は合意年俸を維持）
@@ -823,6 +831,7 @@ export function commitLiveUserMatch(
         game.attendance = userBox.attendance;
 
         applyBoxScoreToPlayers(userBox, state.players, true);
+        checkPostMatchAbilityGains(state, userBox, rng, (item) => pushNews(state, item));
         recordHomeGameRevenue(homeTeam, userBox.attendance, state.config.gamesPerSeason);
       } else {
         const box = simulateSingleScheduleGame(state, game, rng, rankMap);
